@@ -2,11 +2,16 @@ package curta.ui;
 
 import curta.model.Change;
 import curta.model.CurtaMachine;
+import curta.ui.Sounds.Sound;
 import javafx.animation.AnimationTimer;
 import javafx.geometry.VPos;
 import javafx.scene.Cursor;
 import javafx.scene.canvas.Canvas;
 import javafx.scene.canvas.GraphicsContext;
+import javafx.scene.image.Image;
+import javafx.scene.image.PixelWriter;
+import javafx.scene.image.WritableImage;
+import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.input.ScrollEvent;
 import javafx.scene.layout.Region;
@@ -21,137 +26,295 @@ import javafx.scene.text.Font;
 import javafx.scene.text.FontWeight;
 import javafx.scene.text.TextAlignment;
 
+import java.util.Random;
+
 /**
- * Top view of the machine: the carriage with the 15 result wheels (dark) and the 8 counter wheels
- * (light), the crank, the clearing lever and the carriage position arrow. Everything is drawn in a
- * 1000 x 1000 unit space centred on the crank axis and scaled to the available size.
+ * Top view of the machine, operated by hand:
+ * <ul>
+ *   <li>grab the crank knob and turn it clockwise (a ratchet blocks it from going back; a turn only
+ *       counts once the crank is back at its stop)</li>
+ *   <li>click the crank hub to pull the crank up (subtract) or push it down (add)</li>
+ *   <li>grab the carriage ring and twist it to lift it into another position</li>
+ *   <li>drag the clearing lever around the ring; every wheel it passes is wiped to zero</li>
+ *   <li>click a wheel to place that register's decimal marker</li>
+ * </ul>
+ * The carriage (wheels, clearing ring) really rotates relative to the body; the white arrow on the
+ * body marks the result place that receives the units of the setting.
  */
 public final class CarriageView extends Region {
 
-    /** Callbacks for interactions on the drawing. */
+    /** What the view asks of the rest of the application. */
     public interface Actions {
-        void turnCrank();
+        /** Starts a turn; returns the change, or {@code null} when the mechanism is locked. */
+        Change beginTurn();
 
-        void clearAll();
+        void turnCompleted();
+
+        boolean beginSweep();
+
+        void sweepResult(int place);
+
+        void sweepCounter(int place);
+
+        void endSweep();
+
+        boolean beginCarriageLift();
+
+        void endCarriageLift(int position);
+
+        void toggleCrankPull();
 
         void toggleResultMarker(int place);
 
         void toggleCounterMarker(int place);
 
-        void moveCarriage(int position);
-
         void hint(String text);
     }
 
-    private static final double WHEEL_RADIUS = 350;
-    private static final double WINDOW_W = 60;
-    private static final double WINDOW_H = 78;
-    private static final double RESULT_START_DEG = 195;   // place 15
+    /** Which register(s) an automatic clearing sweep should cross. */
+    public enum SweepTarget { RESULT, COUNTER, BOTH }
+
+    // ------------------------------------------------------------------ geometry (1000-unit space)
+
+    static final double WHEEL_RADIUS = 350;
+    private static final double WINDOW_W = 58;
+    private static final double WINDOW_H = 74;
+    private static final double RESULT_START_DEG = 195;   // place 15, carriage at position 1
     private static final double RESULT_STEP_DEG = 15;
     private static final double COUNTER_START_DEG = 222;  // place 8
     private static final double COUNTER_STEP_DEG = 96.0 / 7;
-    private static final double LEVER_REST_DEG = 208.5;
-    private static final double CRANK_REST_DEG = 50;      // screen rotation, clockwise from 3 o'clock
-    private static final double CRANK_LENGTH = 205;
+    static final double LEFT_STOP = 208.5;                 // clearing-lever stops between the registers
+    static final double RIGHT_STOP = 331.5;
+    private static final double INDICATOR_DEG = RESULT_START_DEG - 14 * RESULT_STEP_DEG; // -15 deg
+    static final double CRANK_REST_DEG = 62;              // screen angle, clockwise from 3 o'clock
+    static final double CRANK_LENGTH = 205;
 
-    private static final long TURN_NANOS = 290_000_000L;
-    private static final long CLEAR_NANOS = 700_000_000L;
-    private static final long UNDO_NANOS = 260_000_000L;
+    private static final double TURN_SECONDS = 0.45;
+    private static final double LEVER_SPEED = 620;        // deg/s for automatic sweeps
+    private static final int RATCHET_TEETH = 12;
 
-    private static final Color RESULT_DIGIT = Color.web("#f3efe4");
-    private static final Color COUNTER_DIGIT = Color.web("#17181a");
+    private static final Color RESULT_DIGIT = Color.web("#f4f0e4");
+    private static final Color COUNTER_DIGIT = Color.web("#141516");
     private static final Color ACCENT = Color.web("#e0a23a");
-    private static final Color SUBTRACT_RED = Color.web("#c8372d");
-    private static final Color LABEL = Color.web("#8d939b");
+    private static final Color SUBTRACT_RED = Color.web("#c62f26");
+    private static final Color ENGRAVING = Color.web("#b9b4a8");
 
     private final CurtaMachine machine;
     private final Actions actions;
+    private final Sounds sounds = Sounds.get();
     private final Canvas canvas = new Canvas();
+    private final Image grain = makeGrain(256, 7);
 
-    private final Font wheelFont = Font.font("Bahnschrift", FontWeight.SEMI_BOLD, 50);
-    private final Font placeFont = Font.font("Bahnschrift", FontWeight.NORMAL, 19);
-    private final Font plateFont = Font.font("Bahnschrift", FontWeight.BOLD, 22);
+    private final Font wheelFont = Font.font("Bahnschrift", FontWeight.SEMI_BOLD, 48);
+    private final Font placeFont = Font.font("Bahnschrift", FontWeight.NORMAL, 18);
+    private final Font plateFont = Font.font("Bahnschrift", FontWeight.BOLD, 21);
+    private final Font smallFont = Font.font("Bahnschrift", FontWeight.NORMAL, 15);
 
-    // animated state
-    private double shownPosition;
+    private boolean guides;
+    private Runnable frameListener = () -> { };
+
+    // ------------------------------------------------------------------ crank state
+
+    private enum CrankMode { IDLE, MANUAL, AUTO }
+
+    private CrankMode crankMode = CrankMode.IDLE;
+    private double crankProgress;          // 0..1 of the current turn
+    private Change turnChange;
+    private Runnable autoDone;
+    private boolean carriesPlayed;
     private double shownPull;
-    private Change registerAnim;
-    private long registerAnimStart;
-    private long registerAnimLength;
-    private Runnable registerAnimDone;
-    private double crankAngle = CRANK_REST_DEG;
-    private double leverAngle = LEVER_REST_DEG;
-    private long lastFrame;
 
+    // ------------------------------------------------------------------ carriage state
+
+    private double carriageOffset;         // degrees, counter-clockwise positive
+    private boolean carriageLifted;
+    private double liftAmount;
+    private boolean carriageSettling;
+
+    // ------------------------------------------------------------------ clearing lever state
+
+    private enum LeverMode { REST, MANUAL, AUTO }
+
+    private LeverMode leverMode = LeverMode.REST;
+    private double leverAngle = LEFT_STOP; // carriage-local degrees (unbounded while moving)
+    private double leverTarget;
+    private Runnable leverDone;
+    private boolean sweepOpen;
+
+    // ------------------------------------------------------------------ wheel animations
+
+    private final double[] resultRollFrom = new double[CurtaMachine.RESULT_DIGITS + 1];
+    private final long[] resultRollStart = new long[CurtaMachine.RESULT_DIGITS + 1];
+    private final double[] counterRollFrom = new double[CurtaMachine.COUNTER_DIGITS + 1];
+    private final long[] counterRollStart = new long[CurtaMachine.COUNTER_DIGITS + 1];
+    private static final long ROLL_NANOS = 140_000_000L;
+
+    private Change registerAnim;           // used for undo
+    private long registerAnimStart;
+    private Runnable registerAnimDone;
+    private static final long UNDO_NANOS = 260_000_000L;
+
+    // ------------------------------------------------------------------ input state
+
+    private enum Grab { NONE, CRANK, HUB, LEVER, CARRIAGE }
+
+    private Grab grab = Grab.NONE;
+    private double pressX;
+    private double pressY;
+    private double pressAngle;
+    private double pressOffset;
+    private boolean dragged;
+    private int detentPosition;
+
+    private double originX;
+    private double originY;
+    private double unit = 1;
+
+    private long lastFrame;
+    private boolean timerRunning;
     private final AnimationTimer timer = new AnimationTimer() {
         @Override
         public void handle(long now) {
             step(now);
         }
     };
-    private boolean timerRunning;
-
-    // geometry of the last draw (for hit testing)
-    private double originX;
-    private double originY;
-    private double unit = 1;
 
     public CarriageView(CurtaMachine machine, Actions actions) {
         this.machine = machine;
         this.actions = actions;
-        this.shownPosition = machine.getCarriagePosition();
+        this.carriageOffset = offsetFor(machine.getCarriagePosition());
         this.shownPull = machine.isCrankPulled() ? 1 : 0;
         getChildren().add(canvas);
         getStyleClass().add("carriage-view");
-        setMinSize(360, 360);
+        setMinSize(300, 300);
         setPrefSize(640, 640);
+        setFocusTraversable(true);
 
+        canvas.addEventHandler(MouseEvent.MOUSE_PRESSED, this::onPress);
+        canvas.addEventHandler(MouseEvent.MOUSE_DRAGGED, this::onDrag);
+        canvas.addEventHandler(MouseEvent.MOUSE_RELEASED, this::onRelease);
         canvas.addEventHandler(MouseEvent.MOUSE_MOVED, this::onMove);
         canvas.addEventHandler(MouseEvent.MOUSE_EXITED, e -> {
-            canvas.setCursor(Cursor.DEFAULT);
-            actions.hint(null);
+            if (grab == Grab.NONE) {
+                canvas.setCursor(Cursor.DEFAULT);
+                actions.hint(null);
+            }
         });
-        canvas.addEventHandler(MouseEvent.MOUSE_CLICKED, this::onClick);
         canvas.addEventHandler(ScrollEvent.SCROLL, this::onScroll);
-
         machine.addListener(this::onModelChange);
     }
 
-    // ------------------------------------------------------------------ layout
+    // ------------------------------------------------------------------ public state for the side view
 
-    @Override
-    protected void layoutChildren() {
-        double w = getWidth();
-        double h = getHeight();
-        if (canvas.getWidth() != w || canvas.getHeight() != h) {
-            canvas.setWidth(w);
-            canvas.setHeight(h);
-        }
+    /** Screen angle of the crank arm (degrees clockwise from 3 o'clock). */
+    public double crankScreenAngle() {
+        return CRANK_REST_DEG + 360 * crankProgress;
+    }
+
+    public double pullAmount() {
+        return shownPull;
+    }
+
+    public double carriageOffset() {
+        return carriageOffset;
+    }
+
+    public double liftAmount() {
+        return liftAmount;
+    }
+
+    /** Clearing lever angle in screen degrees (clockwise from 3 o'clock). */
+    public double leverScreenAngle() {
+        return -(leverAngle + carriageOffset);
+    }
+
+    public void setFrameListener(Runnable listener) {
+        this.frameListener = listener == null ? () -> { } : listener;
+    }
+
+    /** Shows the amber reach band and the reversing-lever arrows (assist mode). */
+    public void setGuides(boolean guides) {
+        this.guides = guides;
         draw();
     }
 
-    // ------------------------------------------------------------------ animation
+    public boolean hasPartialTurn() {
+        return crankMode == CrankMode.MANUAL && turnChange != null;
+    }
 
-    private void onModelChange(Change change) {
-        if (change.kind() == Change.Kind.CARRIAGE || change.kind() == Change.Kind.LEVERS) {
+    // ------------------------------------------------------------------ operations requested by the controller
+
+    /** Turns the crank once by itself (keyboard or button). */
+    public void autoTurn(Change change, Runnable done) {
+        turnChange = change;
+        crankProgress = 0;
+        carriesPlayed = false;
+        crankMode = CrankMode.AUTO;
+        autoDone = done;
+        ensureTimer();
+    }
+
+    /** Finishes a turn that was started by hand and left part-way. */
+    public void finishPartialTurn() {
+        if (hasPartialTurn()) {
+            crankMode = CrankMode.AUTO;
+            autoDone = actions::turnCompleted;
+            grab = Grab.NONE;
             ensureTimer();
-        } else if (!change.movesRegisters()) {
-            draw();
         }
     }
 
-    /** Animates a register change and calls {@code done} when the mechanism is at rest again. */
+    /** Swings the clearing lever across the given register(s) to the next stop. */
+    public void autoSweep(SweepTarget target, Runnable done) {
+        if (leverMode != LeverMode.REST || !actions.beginSweep()) {
+            return;
+        }
+        sweepOpen = true;
+        long fromLeft = Math.floorMod(Math.round(leverAngle - LEFT_STOP), 360L);
+        boolean atLeft = fromLeft < 2 || fromLeft > 358;
+        double delta = switch (target) {
+            case BOTH -> -360;
+            case RESULT -> atLeft ? -237 : 237;
+            case COUNTER -> atLeft ? 123 : -123;
+        };
+        leverTarget = leverAngle + delta;
+        leverMode = LeverMode.AUTO;
+        leverDone = done;
+        ensureTimer();
+    }
+
+    /** Animates the wheels for an undo. */
     public void animate(Change change, Runnable done) {
         registerAnim = change;
         registerAnimStart = System.nanoTime();
-        registerAnimLength = switch (change.kind()) {
-            case TURN -> TURN_NANOS;
-            case UNDO -> UNDO_NANOS;
-            default -> CLEAR_NANOS;
-        };
         registerAnimDone = done;
         ensureTimer();
     }
+
+    // ------------------------------------------------------------------ model events (sounds for remote changes)
+
+    private void onModelChange(Change change) {
+        switch (change.kind()) {
+            case CARRIAGE -> {
+                if (!carriageLifted && grab != Grab.CARRIAGE) {
+                    sounds.play(Sound.LIFT, 0.8f);
+                    carriageSettling = true;
+                }
+                ensureTimer();
+            }
+            case LEVERS -> {
+                double targetPull = machine.isCrankPulled() ? 1 : 0;
+                if ((targetPull > 0.5) != (shownPull > 0.5) && Math.abs(targetPull - shownPull) > 0.5) {
+                    sounds.play(machine.isCrankPulled() ? Sound.PULL : Sound.PUSH);
+                }
+                ensureTimer();
+            }
+            case MARKERS, SETTING, JOURNAL -> draw();
+            default -> { }
+        }
+    }
+
+    // ------------------------------------------------------------------ animation loop
 
     private void ensureTimer() {
         if (!timerRunning) {
@@ -166,90 +329,248 @@ public final class CarriageView extends Region {
         lastFrame = now;
         boolean active = false;
 
-        double targetPos = machine.getCarriagePosition();
-        if (shownPosition != targetPos) {
-            shownPosition = approach(shownPosition, targetPos, dt * 14);
+        // automatic crank motion
+        if (crankMode == CrankMode.AUTO) {
             active = true;
+            if (advanceCrank(dt / TURN_SECONDS)) {
+                crankMode = CrankMode.IDLE;
+                Runnable done = autoDone;
+                autoDone = null;
+                if (done != null) {
+                    done.run();
+                }
+            }
         }
+
+        // crank pulled up / pushed down
         double targetPull = machine.isCrankPulled() ? 1 : 0;
         if (shownPull != targetPull) {
-            shownPull = approach(shownPull, targetPull, dt * 9);
+            shownPull = approach(shownPull, targetPull, dt * 10);
             active = true;
         }
 
-        Runnable finished = null;
+        // carriage settling into its niche
+        double targetOffset = offsetFor(machine.getCarriagePosition());
+        if (grab != Grab.CARRIAGE && carriageOffset != targetOffset) {
+            carriageOffset = approach(carriageOffset, targetOffset, dt * 12);
+            if (carriageOffset == targetOffset && carriageSettling) {
+                carriageSettling = false;
+                sounds.play(Sound.DROP, 0.8f);
+            }
+            active = true;
+        } else if (carriageSettling && grab != Grab.CARRIAGE && !carriageLifted) {
+            carriageSettling = false;
+            sounds.play(Sound.DROP, 0.8f);
+        }
+        double targetLift = (grab == Grab.CARRIAGE && dragged) || carriageSettling ? 1 : 0;
+        if (liftAmount != targetLift) {
+            liftAmount = approach(liftAmount, targetLift, dt * 14);
+            active = true;
+        }
+
+        // clearing lever moving by itself
+        if (leverMode == LeverMode.AUTO) {
+            active = true;
+            double remaining = leverTarget - leverAngle;
+            double stepDeg = Math.signum(remaining) * Math.min(Math.abs(remaining), LEVER_SPEED * dt);
+            moveLever(leverAngle + stepDeg);
+            if (Math.abs(leverTarget - leverAngle) < 1e-6) {
+                leverArrived();
+            }
+        }
+
+        // wheel rolls (clearing) and undo animation
+        if (anyRoll(now)) {
+            active = true;
+        }
         if (registerAnim != null) {
-            double t = Math.min(1, (now - registerAnimStart) / (double) registerAnimLength);
-            updateMechanismAngles(t);
-            if (t >= 1) {
-                finished = registerAnimDone;
+            if (now - registerAnimStart >= UNDO_NANOS) {
                 registerAnim = null;
+                Runnable done = registerAnimDone;
                 registerAnimDone = null;
-                crankAngle = CRANK_REST_DEG;
-                leverAngle = LEVER_REST_DEG;
+                if (done != null) {
+                    done.run();
+                }
             } else {
                 active = true;
             }
         }
 
         draw();
-        if (!active) {
+        frameListener.run();
+        if (!active && grab == Grab.NONE) {
             timer.stop();
             timerRunning = false;
         }
-        if (finished != null) {
-            finished.run();
+    }
+
+    private boolean anyRoll(long now) {
+        for (int p = 1; p <= CurtaMachine.RESULT_DIGITS; p++) {
+            if (resultRollStart[p] != 0 && now - resultRollStart[p] < ROLL_NANOS) {
+                return true;
+            }
         }
+        for (int p = 1; p <= CurtaMachine.COUNTER_DIGITS; p++) {
+            if (counterRollStart[p] != 0 && now - counterRollStart[p] < ROLL_NANOS) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static double approach(double value, double target, double rate) {
-        double diff = target - value;
-        double moved = value + diff * Math.min(1, rate);
-        if (Math.abs(target - moved) < 0.004) {
-            return target;
+        double moved = value + (target - value) * Math.min(1, rate);
+        return Math.abs(target - moved) < 0.003 ? target : moved;
+    }
+
+    private static double offsetFor(int position) {
+        return -(position - 1) * RESULT_STEP_DEG;
+    }
+
+    private static int positionFor(double offset) {
+        int p = (int) Math.round(-offset / RESULT_STEP_DEG) + 1;
+        return Math.max(1, Math.min(CurtaMachine.CARRIAGE_POSITIONS, p));
+    }
+
+    // ------------------------------------------------------------------ crank mechanics
+
+    /**
+     * Moves the crank forward. Returns true when a turn has just been completed (crank back at its stop).
+     */
+    private boolean advanceCrank(double amount) {
+        if (amount <= 0) {
+            return false;
         }
-        return moved;
+        double before = crankProgress;
+        double after = Math.min(1, before + amount);
+        crankProgress = after;
+
+        // ratchet teeth
+        int teethBefore = (int) Math.floor(before * RATCHET_TEETH);
+        int teethAfter = (int) Math.floor(after * RATCHET_TEETH);
+        for (int t = teethBefore; t < teethAfter && t < RATCHET_TEETH - 1; t++) {
+            sounds.play(Sound.TICK, 0.55f);
+        }
+        // the stepped drums engage and the wheels step / carry
+        if (!carriesPlayed && after >= 0.5 && turnChange != null) {
+            carriesPlayed = true;
+            int changed = changedWheels(turnChange);
+            for (int i = 0; i < Math.min(changed, 8); i++) {
+                sounds.play(Sound.CARRY, 0.7f, i * 9);
+            }
+        }
+        if (after >= 1) {
+            sounds.play(Sound.CLUNK);
+            crankProgress = 0;
+            turnChange = null;
+            carriesPlayed = false;
+            return true;
+        }
+        return false;
     }
 
-    private void updateMechanismAngles(double t) {
-        switch (registerAnim.kind()) {
-            case TURN -> crankAngle = CRANK_REST_DEG + 360 * easeInOut(t);
-            case CLEAR_ALL -> leverAngle = LEVER_REST_DEG - 360 * easeInOut(t);
-            case CLEAR_RESULT -> leverAngle = LEVER_REST_DEG - 237 * pingPong(t);
-            case CLEAR_COUNTER -> leverAngle = LEVER_REST_DEG + 123 * pingPong(t);
-            default -> { }
+    private static int changedWheels(Change c) {
+        int n = 0;
+        for (int p = 0; p < CurtaMachine.RESULT_DIGITS; p++) {
+            long q = CurtaMachine.pow10(p);
+            if (c.resultBefore() / q % 10 != c.resultAfter() / q % 10) {
+                n++;
+            }
+        }
+        for (int p = 0; p < CurtaMachine.COUNTER_DIGITS; p++) {
+            long q = CurtaMachine.pow10(p);
+            if (c.counterBefore() / q % 10 != c.counterAfter() / q % 10) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** Wheels move during the middle part of the turn, while the drum teeth are engaged. */
+    private static double wheelPhase(double progress) {
+        double t = (progress - 0.22) / 0.5;
+        t = Math.max(0, Math.min(1, t));
+        return t * t * (3 - 2 * t);
+    }
+
+    // ------------------------------------------------------------------ clearing lever mechanics
+
+    private void moveLever(double newAngle) {
+        double from = leverAngle;
+        leverAngle = newAngle;
+        if (!sweepOpen || from == newAngle) {
+            return;
+        }
+        double lo = Math.min(from, newAngle);
+        double hi = Math.max(from, newAngle);
+        boolean forward = newAngle > from;
+        for (int p = 1; p <= CurtaMachine.RESULT_DIGITS; p++) {
+            if (crossed(resultDeg(p), lo, hi, forward)) {
+                long now = System.nanoTime();
+                resultRollFrom[p] = machine.getResultDigit(p);
+                resultRollStart[p] = now;
+                actions.sweepResult(p);
+                sounds.play(Sound.SWEEP, 0.6f);
+            }
+        }
+        for (int p = 1; p <= CurtaMachine.COUNTER_DIGITS; p++) {
+            if (crossed(counterDeg(p), lo, hi, forward)) {
+                long now = System.nanoTime();
+                counterRollFrom[p] = machine.getCounterDigit(p);
+                counterRollStart[p] = now;
+                actions.sweepCounter(p);
+                sounds.play(Sound.SWEEP, 0.6f);
+            }
         }
     }
 
-    private static double easeInOut(double t) {
-        return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-    }
-
-    private static double pingPong(double t) {
-        return t < 0.6 ? easeInOut(t / 0.6) : 1 - easeInOut((t - 0.6) / 0.4);
-    }
-
-    /** Fractional wheel value (0..10) for animation of one digit wheel. */
-    private double wheelValue(long before, long after, int place, int direction, double t, boolean clearing) {
-        long p = CurtaMachine.pow10(place - 1);
-        int from = (int) (before / p % 10);
-        int to = (int) (after / p % 10);
-        if (from == to) {
-            return to;
+    private static boolean crossed(double wheelDeg, double lo, double hi, boolean forward) {
+        double w = Math.floorMod((long) Math.floor(wheelDeg * 1000), 360_000L) / 1000.0;
+        double k = Math.ceil((lo - w) / 360.0);
+        double c = w + 360 * k;
+        if (c == lo && forward) {
+            c += 360;
         }
-        int dir = direction;
-        if (clearing) {
-            dir = -1;
-        } else if (dir == 0) {
-            int up = Math.floorMod(to - from, 10);
-            dir = up <= 5 ? 1 : -1;
-        }
-        int steps = dir > 0 ? Math.floorMod(to - from, 10) : Math.floorMod(from - to, 10);
-        double progress = clearing ? easeInOut(Math.min(1, t / 0.6)) : easeInOut(t);
-        return from + dir * steps * progress;
+        return forward ? (c > lo && c <= hi) : (c >= lo && c < hi);
     }
 
-    // ------------------------------------------------------------------ geometry
+    private double nearestStop(double angle) {
+        double best = angle;
+        double bestDist = Double.MAX_VALUE;
+        for (double stop : new double[]{LEFT_STOP, RIGHT_STOP}) {
+            double k = Math.round((angle - stop) / 360.0);
+            for (double kk = k - 1; kk <= k + 1; kk++) {
+                double s = stop + 360 * kk;
+                double d = Math.abs(s - angle);
+                if (d < bestDist) {
+                    bestDist = d;
+                    best = s;
+                }
+            }
+        }
+        return best;
+    }
+
+    private void leverArrived() {
+        leverMode = LeverMode.REST;
+        double norm = leverAngle % 360;
+        if (norm < 0) {
+            norm += 360;
+        }
+        leverAngle = norm;
+        sounds.play(Sound.SNAP, 0.8f);
+        if (sweepOpen) {
+            sweepOpen = false;
+            actions.endSweep();
+        }
+        Runnable done = leverDone;
+        leverDone = null;
+        if (done != null) {
+            done.run();
+        }
+    }
+
+    // ------------------------------------------------------------------ angles
 
     private static double resultDeg(double place) {
         return RESULT_START_DEG - (CurtaMachine.RESULT_DIGITS - place) * RESULT_STEP_DEG;
@@ -267,7 +588,28 @@ public final class CarriageView extends Region {
         return -radius * Math.sin(Math.toRadians(deg));
     }
 
-    // ------------------------------------------------------------------ drawing
+    private static double normalize180(double deg) {
+        double d = deg % 360;
+        if (d > 180) {
+            d -= 360;
+        } else if (d <= -180) {
+            d += 360;
+        }
+        return d;
+    }
+
+    // ------------------------------------------------------------------ layout & drawing
+
+    @Override
+    protected void layoutChildren() {
+        double w = getWidth();
+        double h = getHeight();
+        if (canvas.getWidth() != w || canvas.getHeight() != h) {
+            canvas.setWidth(w);
+            canvas.setHeight(h);
+        }
+        draw();
+    }
 
     private void draw() {
         double w = canvas.getWidth();
@@ -277,8 +619,7 @@ public final class CarriageView extends Region {
         }
         GraphicsContext g = canvas.getGraphicsContext2D();
         g.clearRect(0, 0, w, h);
-        double size = Math.min(w, h);
-        unit = size / 1010.0;
+        unit = Math.min(w, h) / 1040.0;
         originX = w / 2;
         originY = h / 2;
 
@@ -287,142 +628,217 @@ public final class CarriageView extends Region {
         g.scale(unit, unit);
 
         drawBody(g);
-        drawCarriage(g);
-        drawRegisters(g);
         drawIndicator(g);
+
+        g.save();
+        double lift = liftAmount;
+        if (lift > 0) {
+            g.translate(-6 * lift, -10 * lift);
+            g.scale(1 + 0.012 * lift, 1 + 0.012 * lift);
+        }
+        drawCarriage(g, lift);
+        drawRegisters(g);
         drawClearingLever(g);
+        g.restore();
+
         drawTopPlate(g);
         drawCrank(g);
-
         g.restore();
     }
 
     private void drawBody(GraphicsContext g) {
-        // soft shadow
-        g.setFill(new RadialGradient(0, 0, 0, 14, 505, false, CycleMethod.NO_CYCLE,
-                new Stop(0.88, Color.rgb(0, 0, 0, 0.55)), new Stop(1, Color.rgb(0, 0, 0, 0))));
-        g.fillOval(-505, -491, 1010, 1010);
+        // shadow on the table
+        g.setFill(new RadialGradient(0, 0, 18, 34, 530, false, CycleMethod.NO_CYCLE,
+                new Stop(0.80, Color.rgb(0, 0, 0, 0.6)), new Stop(1, Color.rgb(0, 0, 0, 0))));
+        g.fillOval(-512, -496, 1060, 1060);
 
-        // knurled grip edge
-        g.setFill(new RadialGradient(0, 0, -120, -160, 640, false, CycleMethod.NO_CYCLE,
-                new Stop(0, Color.web("#3a3d42")), new Stop(1, Color.web("#151618"))));
-        g.fillOval(-482, -482, 964, 964);
-        g.setLineWidth(2.2);
-        for (int i = 0; i < 240; i++) {
-            double a = i * 1.5;
-            double light = 0.5 + 0.5 * Math.cos(Math.toRadians(a + 125));
-            g.setStroke(Color.gray(0.10 + 0.22 * light, 0.9));
-            g.strokeLine(px(468, a), py(468, a), px(481, a), py(481, a));
+        // body shoulder (crinkle black) with knurled grip
+        g.setFill(new RadialGradient(0, 0, -150, -190, 720, false, CycleMethod.NO_CYCLE,
+                new Stop(0, Color.web("#3b3e43")), new Stop(0.6, Color.web("#1d1e21")), new Stop(1, Color.web("#0c0c0d"))));
+        g.fillOval(-488, -488, 976, 976);
+        texture(g, 488, 0.35);
+        g.setLineWidth(2.4);
+        for (int i = 0; i < 260; i++) {
+            double a = i * (360.0 / 260);
+            double light = 0.5 + 0.5 * Math.cos(Math.toRadians(a + 130));
+            g.setStroke(Color.gray(0.07 + 0.26 * light, 0.95));
+            g.strokeLine(px(474, a), py(474, a), px(487, a), py(487, a));
         }
-        // flat body ring that carries the position arrow
-        g.setFill(new LinearGradient(0, -470, 0, 470, false, CycleMethod.NO_CYCLE,
-                new Stop(0, Color.web("#2c2f33")), new Stop(1, Color.web("#18191b"))));
-        g.fillOval(-466, -466, 932, 932);
-        g.setStroke(Color.rgb(255, 255, 255, 0.06));
+        g.setStroke(Color.rgb(255, 255, 255, 0.07));
         g.setLineWidth(1.5);
-        g.strokeOval(-466, -466, 932, 932);
+        g.strokeOval(-472, -472, 944, 944);
     }
 
-    private void drawCarriage(GraphicsContext g) {
-        g.setFill(new RadialGradient(0, 0, 0, -60, 520, false, CycleMethod.NO_CYCLE,
-                new Stop(0, Color.web("#2a2d31")), new Stop(1, Color.web("#1a1b1e"))));
-        g.fillOval(-438, -438, 876, 876);
-        g.setStroke(Color.rgb(0, 0, 0, 0.7));
-        g.setLineWidth(3);
-        g.strokeOval(-438, -438, 876, 876);
+    private void texture(GraphicsContext g, double radius, double alpha) {
+        g.save();
+        g.beginPath();
+        g.arc(0, 0, radius, radius, 0, 360);
+        g.closePath();
+        g.clip();
+        g.setGlobalAlpha(alpha);
+        for (double x = -radius; x < radius; x += 256) {
+            for (double y = -radius; y < radius; y += 256) {
+                g.drawImage(grain, x, y);
+            }
+        }
+        g.restore();
+    }
 
-        // dark band holding the wheels
-        g.setStroke(Color.web("#0f1012"));
-        g.setLineWidth(112);
+    private void drawIndicator(GraphicsContext g) {
+        double a = INDICATOR_DEG;
+        double ca = Math.cos(Math.toRadians(a));
+        double sa = -Math.sin(Math.toRadians(a));
+        double tx = -sa;
+        double ty = ca;
+        double tipR = 446;
+        double baseR = 468;
+        double half = 12;
+        g.setFill(Color.web("#f6f2e8"));
+        g.fillPolygon(new double[]{ca * tipR, ca * baseR + tx * half, ca * baseR - tx * half},
+                new double[]{sa * tipR, sa * baseR + ty * half, sa * baseR - ty * half}, 3);
+    }
+
+    private void drawCarriage(GraphicsContext g, double lift) {
+        double off = carriageOffset;
+        // carriage disc, with a stronger shadow when lifted
+        g.setFill(Color.rgb(0, 0, 0, 0.45 + 0.25 * lift));
+        g.fillOval(-446 + 6 * lift, -446 + 14 * lift, 892, 892);
+        g.setFill(new RadialGradient(0, 0, -110, -150, 600, false, CycleMethod.NO_CYCLE,
+                new Stop(0, Color.web("#34373c")), new Stop(0.65, Color.web("#1b1c1f")), new Stop(1, Color.web("#0f1011"))));
+        g.fillOval(-442, -442, 884, 884);
+        texture(g, 442, 0.3);
+
+        // engraved ring for the wheels
+        g.setStroke(Color.web("#0a0a0b"));
+        g.setLineWidth(110);
         g.strokeOval(-WHEEL_RADIUS, -WHEEL_RADIUS, 2 * WHEEL_RADIUS, 2 * WHEEL_RADIUS);
+        g.setStroke(Color.rgb(255, 255, 255, 0.05));
+        g.setLineWidth(1.5);
+        g.strokeOval(-WHEEL_RADIUS - 56, -WHEEL_RADIUS - 56, 2 * (WHEEL_RADIUS + 56), 2 * (WHEEL_RADIUS + 56));
+        g.strokeOval(-WHEEL_RADIUS + 56, -WHEEL_RADIUS + 56, 2 * (WHEEL_RADIUS - 56), 2 * (WHEEL_RADIUS - 56));
 
-        // highlight the result places reached by the setting, and the counter place being stepped
-        double pos = shownPosition;
-        double top = Math.min(pos + CurtaMachine.SETTING_DIGITS - 1, CurtaMachine.RESULT_DIGITS);
-        double start = resultDeg(pos) - RESULT_STEP_DEG / 2;
-        double extent = resultDeg(top) - resultDeg(pos) + RESULT_STEP_DEG;
-        g.setLineCap(StrokeLineCap.BUTT);
-        g.setStroke(Color.rgb(224, 162, 58, 0.16));
-        g.setLineWidth(108);
-        g.strokeArc(-WHEEL_RADIUS, -WHEEL_RADIUS, 2 * WHEEL_RADIUS, 2 * WHEEL_RADIUS, start, extent, ArcType.OPEN);
-        g.setStroke(Color.rgb(224, 162, 58, 0.30));
-        g.strokeArc(-WHEEL_RADIUS, -WHEEL_RADIUS, 2 * WHEEL_RADIUS, 2 * WHEEL_RADIUS,
-                counterDeg(pos) - COUNTER_STEP_DEG / 2, COUNTER_STEP_DEG, ArcType.OPEN);
+        if (guides) {
+            int pos = positionFor(off);
+            double top = Math.min(pos + CurtaMachine.SETTING_DIGITS - 1, CurtaMachine.RESULT_DIGITS);
+            double start = resultDeg(pos) + off - RESULT_STEP_DEG / 2;
+            double extent = resultDeg(top) - resultDeg(pos) + RESULT_STEP_DEG;
+            g.setLineCap(StrokeLineCap.BUTT);
+            g.setStroke(Color.rgb(224, 162, 58, 0.16));
+            g.setLineWidth(106);
+            g.strokeArc(-WHEEL_RADIUS, -WHEEL_RADIUS, 2 * WHEEL_RADIUS, 2 * WHEEL_RADIUS, start, extent, ArcType.OPEN);
+            g.setStroke(Color.rgb(224, 162, 58, 0.28));
+            g.strokeArc(-WHEEL_RADIUS, -WHEEL_RADIUS, 2 * WHEEL_RADIUS, 2 * WHEEL_RADIUS,
+                    counterDeg(pos) + off - COUNTER_STEP_DEG / 2, COUNTER_STEP_DEG, ArcType.OPEN);
+        }
 
-        // place numbers
+        // engraved place numbers
         g.setFont(placeFont);
         g.setTextAlign(TextAlignment.CENTER);
         g.setTextBaseline(VPos.CENTER);
-        int current = machine.getCarriagePosition();
+        g.setFill(ENGRAVING);
         for (int p = 1; p <= CurtaMachine.RESULT_DIGITS; p++) {
-            double a = resultDeg(p);
-            g.setFill(p == current ? ACCENT : LABEL);
-            g.fillText(Integer.toString(p), px(420, a), py(420, a));
+            double a = resultDeg(p) + off;
+            g.fillText(Integer.toString(p), px(424, a), py(424, a));
         }
+        g.setFont(smallFont);
         for (int p = 1; p <= CurtaMachine.COUNTER_DIGITS; p++) {
-            double a = counterDeg(p);
-            g.setFill(p == current ? ACCENT : LABEL);
-            g.fillText(Integer.toString(p), px(420, a), py(420, a));
+            double a = counterDeg(p) + off;
+            g.fillText(Integer.toString(p), px(424, a), py(424, a));
         }
 
-        // counter reversing indicator in the right-hand gap
-        drawReversingIndicator(g, (resultDeg(1) + 360 + counterDeg(1)) / 2);
-    }
-
-    private void drawReversingIndicator(GraphicsContext g, double deg) {
-        double cx = px(WHEEL_RADIUS, deg);
-        double cy = py(WHEEL_RADIUS, deg);
-        boolean reversed = machine.isCounterReversed();
-        Color c = reversed ? ACCENT : LABEL;
-        g.setFill(c);
-        drawArrow(g, cx - 11, cy, true);
-        drawArrow(g, cx + 11, cy, !reversed);
+        if (guides) {
+            double gap = (resultDeg(1) + 360 + counterDeg(1)) / 2 + off;
+            double cx = px(WHEEL_RADIUS, gap);
+            double cy = py(WHEEL_RADIUS, gap);
+            boolean reversed = machine.isCounterReversed();
+            g.setFill(reversed ? ACCENT : Color.web("#8d939b"));
+            drawArrow(g, cx - 11, cy, true);
+            drawArrow(g, cx + 11, cy, !reversed);
+        }
     }
 
     private static void drawArrow(GraphicsContext g, double x, double y, boolean up) {
         double s = up ? -1 : 1;
-        g.fillPolygon(new double[]{x - 8, x + 8, x},
-                new double[]{y + s * 2, y + s * 2, y + s * 16}, 3);
+        g.fillPolygon(new double[]{x - 8, x + 8, x}, new double[]{y + s * 2, y + s * 2, y + s * 16}, 3);
         g.fillRect(x - 2.5, y - (up ? 2 : 14), 5, 16);
     }
 
     private void drawRegisters(GraphicsContext g) {
-        Change anim = registerAnim;
-        double t = anim == null ? 1 : Math.min(1, (System.nanoTime() - registerAnimStart) / (double) registerAnimLength);
-        boolean clearing = anim != null && (anim.kind() == Change.Kind.CLEAR_ALL
-                || anim.kind() == Change.Kind.CLEAR_RESULT || anim.kind() == Change.Kind.CLEAR_COUNTER);
-
+        long now = System.nanoTime();
+        double off = carriageOffset;
         long result = machine.getResult();
         long counter = machine.getCounter();
+        Change turn = turnChange;
+        double phase = wheelPhase(crankProgress);
+        Change undo = registerAnim;
+        double undoT = undo == null ? 1 : Math.min(1, (now - registerAnimStart) / (double) UNDO_NANOS);
+
         for (int p = 1; p <= CurtaMachine.RESULT_DIGITS; p++) {
-            double v = anim == null ? (result / CurtaMachine.pow10(p - 1) % 10)
-                    : wheelValue(anim.resultBefore(), anim.resultAfter(), p, anim.resultDirection(), t, clearing);
-            double a = resultDeg(p);
+            double v;
+            if (turn != null) {
+                v = wheelValue(turn.resultBefore(), turn.resultAfter(), p, turn.resultDirection(), phase);
+            } else if (undo != null) {
+                v = wheelValue(undo.resultBefore(), undo.resultAfter(), p, 0, smooth(undoT));
+            } else if (resultRollStart[p] != 0 && now - resultRollStart[p] < ROLL_NANOS) {
+                double t = (now - resultRollStart[p]) / (double) ROLL_NANOS;
+                v = resultRollFrom[p] * (1 - smooth(t));
+            } else {
+                v = result / CurtaMachine.pow10(p - 1) % 10;
+            }
+            double a = resultDeg(p) + off;
             drawWheel(g, px(WHEEL_RADIUS, a), py(WHEEL_RADIUS, a), v, true);
         }
         for (int p = 1; p <= CurtaMachine.COUNTER_DIGITS; p++) {
-            double v = anim == null ? (counter / CurtaMachine.pow10(p - 1) % 10)
-                    : wheelValue(anim.counterBefore(), anim.counterAfter(), p, anim.counterDirection(), t, clearing);
-            double a = counterDeg(p);
+            double v;
+            if (turn != null) {
+                v = wheelValue(turn.counterBefore(), turn.counterAfter(), p, turn.counterDirection(), phase);
+            } else if (undo != null) {
+                v = wheelValue(undo.counterBefore(), undo.counterAfter(), p, 0, smooth(undoT));
+            } else if (counterRollStart[p] != 0 && now - counterRollStart[p] < ROLL_NANOS) {
+                double t = (now - counterRollStart[p]) / (double) ROLL_NANOS;
+                v = counterRollFrom[p] * (1 - smooth(t));
+            } else {
+                v = counter / CurtaMachine.pow10(p - 1) % 10;
+            }
+            double a = counterDeg(p) + off;
             drawWheel(g, px(WHEEL_RADIUS, a), py(WHEEL_RADIUS, a), v, false);
         }
 
-        // decimal markers
         int rd = machine.getResultDecimals();
         if (rd > 0) {
-            drawMarker(g, (resultDeg(rd) + resultDeg(rd + 1)) / 2);
+            drawMarker(g, (resultDeg(rd) + resultDeg(rd + 1)) / 2 + off);
         }
         int cd = machine.getCounterDecimals();
         if (cd > 0) {
-            drawMarker(g, (counterDeg(cd) + counterDeg(cd + 1)) / 2);
+            drawMarker(g, (counterDeg(cd) + counterDeg(cd + 1)) / 2 + off);
         }
     }
 
+    private static double smooth(double t) {
+        t = Math.max(0, Math.min(1, t));
+        return t * t * (3 - 2 * t);
+    }
+
+    private static double wheelValue(long before, long after, int place, int direction, double t) {
+        long q = CurtaMachine.pow10(place - 1);
+        int from = (int) (before / q % 10);
+        int to = (int) (after / q % 10);
+        if (from == to) {
+            return to;
+        }
+        int dir = direction;
+        if (dir == 0) {
+            dir = Math.floorMod(to - from, 10) <= 5 ? 1 : -1;
+        }
+        int steps = dir > 0 ? Math.floorMod(to - from, 10) : Math.floorMod(from - to, 10);
+        return from + dir * steps * t;
+    }
+
     private void drawMarker(GraphicsContext g, double deg) {
-        double x = px(WHEEL_RADIUS - 2, deg);
-        double y = py(WHEEL_RADIUS - 2, deg);
+        double x = px(WHEEL_RADIUS + 46, deg);
+        double y = py(WHEEL_RADIUS + 46, deg);
         g.setFill(Color.rgb(0, 0, 0, 0.6));
-        g.fillOval(x - 9, y - 7, 18, 18);
+        g.fillOval(x - 8, y - 6, 16, 16);
         g.setFill(Color.web("#fbf8f0"));
         g.fillOval(x - 7, y - 8, 14, 14);
     }
@@ -431,9 +847,10 @@ public final class CarriageView extends Region {
         double x = cx - WINDOW_W / 2;
         double y = cy - WINDOW_H / 2;
 
-        // recess
-        g.setFill(Color.rgb(0, 0, 0, 0.85));
-        g.fillRoundRect(x - 4, y - 4, WINDOW_W + 8, WINDOW_H + 8, 14, 14);
+        // bezel
+        g.setFill(new LinearGradient(0, y - 6, 0, y + WINDOW_H + 6, false, CycleMethod.NO_CYCLE,
+                new Stop(0, Color.web("#000000")), new Stop(1, Color.web("#2a2c30"))));
+        g.fillRoundRect(x - 5, y - 5, WINDOW_W + 10, WINDOW_H + 10, 16, 16);
 
         g.save();
         g.beginPath();
@@ -441,9 +858,8 @@ public final class CarriageView extends Region {
         g.closePath();
         g.clip();
 
-        // wheel surface (cylinder shading)
-        Color mid = dark ? Color.web("#1d1e21") : Color.web("#ece6d6");
-        Color edge = dark ? Color.web("#050506") : Color.web("#9c968a");
+        Color mid = dark ? Color.web("#1e1f22") : Color.web("#ede7d6");
+        Color edge = dark ? Color.web("#030303") : Color.web("#8f897c");
         g.setFill(new LinearGradient(0, y, 0, y + WINDOW_H, false, CycleMethod.NO_CYCLE,
                 new Stop(0, edge), new Stop(0.5, mid), new Stop(1, edge)));
         g.fillRect(x, y, WINDOW_W, WINDOW_H);
@@ -452,8 +868,7 @@ public final class CarriageView extends Region {
         double frac = value - base;
         int digit = (int) Math.floorMod((long) base, 10L);
         int next = (digit + 1) % 10;
-        double pitch = WINDOW_H * 0.92;
-
+        double pitch = WINDOW_H * 0.9;
         g.setFont(wheelFont);
         g.setTextAlign(TextAlignment.CENTER);
         g.setTextBaseline(VPos.CENTER);
@@ -462,204 +877,380 @@ public final class CarriageView extends Region {
         if (frac > 0.0001) {
             g.fillText(Integer.toString(next), cx, cy + 2 + (1 - frac) * pitch);
         }
-
-        // glass reflection
-        g.setFill(new LinearGradient(0, y, 0, y + WINDOW_H * 0.5, false, CycleMethod.NO_CYCLE,
-                new Stop(0, Color.rgb(255, 255, 255, dark ? 0.10 : 0.25)), new Stop(1, Color.rgb(255, 255, 255, 0))));
-        g.fillRect(x, y, WINDOW_W, WINDOW_H * 0.5);
+        // cylinder shading over the digits
+        g.setFill(new LinearGradient(0, y, 0, y + WINDOW_H, false, CycleMethod.NO_CYCLE,
+                new Stop(0, Color.rgb(0, 0, 0, 0.55)), new Stop(0.28, Color.rgb(0, 0, 0, 0)),
+                new Stop(0.72, Color.rgb(0, 0, 0, 0)), new Stop(1, Color.rgb(0, 0, 0, 0.55))));
+        g.fillRect(x, y, WINDOW_W, WINDOW_H);
+        // glass
+        g.setFill(new LinearGradient(0, y, 0, y + WINDOW_H * 0.45, false, CycleMethod.NO_CYCLE,
+                new Stop(0, Color.rgb(255, 255, 255, dark ? 0.12 : 0.28)), new Stop(1, Color.rgb(255, 255, 255, 0))));
+        g.fillRect(x, y, WINDOW_W, WINDOW_H * 0.45);
         g.restore();
     }
 
-    private void drawIndicator(GraphicsContext g) {
-        double a = resultDeg(shownPosition);
-        double ca = Math.cos(Math.toRadians(a));
-        double sa = -Math.sin(Math.toRadians(a));
-        // tangent direction
-        double tx = -sa;
-        double ty = ca;
-        double tipR = 441;
-        double baseR = 462;
-        double half = 12;
-        double[] xs = {ca * tipR, ca * baseR + tx * half, ca * baseR - tx * half};
-        double[] ys = {sa * tipR, sa * baseR + ty * half, sa * baseR - ty * half};
-        g.setFill(Color.web("#f6f2e8"));
-        g.fillPolygon(xs, ys, 3);
-    }
-
     private void drawClearingLever(GraphicsContext g) {
+        double a = leverAngle + carriageOffset;
         // clearing ring
-        g.setStroke(Color.web("#4a4e55"));
-        g.setLineWidth(5);
-        g.strokeOval(-440, -440, 880, 880);
+        g.setStroke(new LinearGradient(-440, -440, 440, 440, false, CycleMethod.NO_CYCLE,
+                new Stop(0, Color.web("#7b8088")), new Stop(1, Color.web("#2f3237"))));
+        g.setLineWidth(6);
+        g.strokeOval(-436, -436, 872, 872);
 
-        double a = leverAngle;
         g.save();
-        g.rotate(-a); // canvas rotation is clockwise; our angles are counter-clockwise
-        g.setFill(Color.rgb(0, 0, 0, 0.5));
-        g.fillRoundRect(414, -15, 64, 34, 14, 14);
-        g.setFill(new LinearGradient(0, -14, 0, 14, false, CycleMethod.NO_CYCLE,
-                new Stop(0, Color.web("#d9dce1")), new Stop(0.5, Color.web("#8e939b")), new Stop(1, Color.web("#5a5f66"))));
-        g.fillRoundRect(410, -14, 64, 28, 12, 12);
+        g.rotate(-a);
+        boolean held = grab == Grab.LEVER;
+        g.setFill(Color.rgb(0, 0, 0, 0.55));
+        g.fillRoundRect(408, -13, 72, 36, 14, 14);
+        g.setFill(new LinearGradient(0, -16, 0, 16, false, CycleMethod.NO_CYCLE,
+                new Stop(0, Color.web(held ? "#f1f3f6" : "#dfe2e7")), new Stop(0.5, Color.web("#8e939b")),
+                new Stop(1, Color.web("#50555c"))));
+        g.fillRoundRect(404, -16, 74, 32, 14, 14);
         g.setStroke(Color.rgb(0, 0, 0, 0.35));
-        g.setLineWidth(1.5);
-        for (int i = 0; i < 4; i++) {
-            g.strokeLine(440 + i * 7, -9, 440 + i * 7, 9);
+        g.setLineWidth(1.6);
+        for (int i = 0; i < 5; i++) {
+            g.strokeLine(436 + i * 7, -10, 436 + i * 7, 10);
         }
         g.restore();
     }
 
     private void drawTopPlate(GraphicsContext g) {
-        g.setFill(new RadialGradient(0, 0, -60, -90, 360, false, CycleMethod.NO_CYCLE,
-                new Stop(0, Color.web("#3b3e44")), new Stop(0.7, Color.web("#222428")), new Stop(1, Color.web("#18191c"))));
-        g.fillOval(-282, -282, 564, 564);
+        g.setFill(new RadialGradient(0, 0, -70, -100, 380, false, CycleMethod.NO_CYCLE,
+                new Stop(0, Color.web("#45484e")), new Stop(0.6, Color.web("#232529")), new Stop(1, Color.web("#151619"))));
+        g.fillOval(-288, -288, 576, 576);
+        // machined concentric finish
         g.setLineWidth(1);
-        for (int r = 120; r < 282; r += 9) {
-            g.setStroke(Color.rgb(255, 255, 255, 0.025));
+        for (int r = 100; r < 288; r += 6) {
+            g.setStroke(Color.rgb(255, 255, 255, (r / 6) % 2 == 0 ? 0.03 : 0.012));
             g.strokeOval(-r, -r, 2 * r, 2 * r);
         }
-        g.setStroke(Color.rgb(0, 0, 0, 0.8));
+        g.setStroke(Color.rgb(0, 0, 0, 0.85));
         g.setLineWidth(3);
-        g.strokeOval(-282, -282, 564, 564);
+        g.strokeOval(-288, -288, 576, 576);
+        g.setStroke(Color.rgb(255, 255, 255, 0.08));
+        g.setLineWidth(1.2);
+        g.strokeOval(-284, -284, 568, 568);
 
         g.setFont(plateFont);
         g.setTextAlign(TextAlignment.CENTER);
         g.setTextBaseline(VPos.CENTER);
-        g.setFill(Color.rgb(230, 225, 214, 0.55));
-        g.fillText("TYPE  II", 0, -150);
-        g.setFont(placeFont);
-        g.setFill(Color.rgb(230, 225, 214, 0.35));
-        g.fillText(machine.isCrankPulled() ? "SUBTRACT" : "ADD", 0, 150);
+        g.setFill(Color.rgb(230, 225, 214, 0.5));
+        g.fillText("T Y P E   I I", 0, -170);
     }
 
     private void drawCrank(GraphicsContext g) {
         double pull = shownPull;
         // red collar revealed when the crank is pulled up
         if (pull > 0.001) {
-            double r = 64 + 18 * pull;
-            g.setFill(SUBTRACT_RED.deriveColor(0, 1, 1, 0.35 + 0.65 * pull));
+            double r = 66 + 20 * pull;
+            g.setFill(SUBTRACT_RED.deriveColor(0, 1, 1, 0.3 + 0.7 * pull));
             g.fillOval(-r, -r, 2 * r, 2 * r);
+            g.setStroke(Color.rgb(0, 0, 0, 0.4));
+            g.setLineWidth(2);
+            g.strokeOval(-r, -r, 2 * r, 2 * r);
         }
 
-        double lift = 8 + 14 * pull;
+        double lift = 8 + 16 * pull;
+        double angle = crankScreenAngle();
         g.save();
-        g.rotate(crankAngle);
+        g.rotate(angle);
 
-        // shadow of arm and knob
+        // shadows
         g.setFill(Color.rgb(0, 0, 0, 0.45));
-        g.fillRoundRect(-30 + lift * 0.6, -21 + lift, CRANK_LENGTH + 60, 42, 40, 40);
-        g.fillOval(CRANK_LENGTH - 42 + lift * 0.6, -42 + lift, 84, 84);
+        g.fillRoundRect(-30 + lift * 0.7, -22 + lift, CRANK_LENGTH + 60, 44, 44, 44);
+        g.fillOval(CRANK_LENGTH - 44 + lift * 0.7, -44 + lift, 88, 88);
 
         // arm
-        g.setFill(new LinearGradient(0, -20, 0, 20, false, CycleMethod.NO_CYCLE,
-                new Stop(0, Color.web("#5b5f66")), new Stop(0.45, Color.web("#2c2e33")), new Stop(1, Color.web("#141518"))));
-        g.fillRoundRect(-30, -20, CRANK_LENGTH + 60, 40, 40, 40);
-        g.setStroke(Color.rgb(255, 255, 255, 0.12));
+        g.setFill(new LinearGradient(0, -22, 0, 22, false, CycleMethod.NO_CYCLE,
+                new Stop(0, Color.web("#686c73")), new Stop(0.35, Color.web("#30333a")), new Stop(1, Color.web("#101114"))));
+        g.fillRoundRect(-30, -21, CRANK_LENGTH + 60, 42, 42, 42);
+        g.setStroke(Color.rgb(255, 255, 255, 0.14));
         g.setLineWidth(1.5);
-        g.strokeRoundRect(-30, -20, CRANK_LENGTH + 60, 40, 40, 40);
+        g.strokeRoundRect(-30, -21, CRANK_LENGTH + 60, 42, 42, 42);
 
-        // knob
-        double kr = 40 * (1 + 0.06 * pull);
-        g.setFill(new RadialGradient(0, 0, CRANK_LENGTH - 12, -12, kr * 1.3, false, CycleMethod.NO_CYCLE,
-                new Stop(0, Color.web("#55585e")), new Stop(1, Color.web("#0d0e10"))));
+        // knurled knob
+        double kr = 42 * (1 + 0.06 * pull);
+        boolean held = grab == Grab.CRANK;
+        g.setFill(new RadialGradient(0, 0, CRANK_LENGTH - 14, -14, kr * 1.35, false, CycleMethod.NO_CYCLE,
+                new Stop(0, Color.web(held ? "#6a6e75" : "#585b61")), new Stop(1, Color.web("#0b0c0d"))));
         g.fillOval(CRANK_LENGTH - kr, -kr, 2 * kr, 2 * kr);
-        g.setStroke(Color.rgb(255, 255, 255, 0.10));
-        g.strokeOval(CRANK_LENGTH - kr, -kr, 2 * kr, 2 * kr);
+        g.setStroke(Color.rgb(255, 255, 255, 0.07));
+        g.setLineWidth(1.2);
+        for (int i = 0; i < 28; i++) {
+            double a = i * (360.0 / 28);
+            g.strokeLine(CRANK_LENGTH + px(kr - 7, a), py(kr - 7, a), CRANK_LENGTH + px(kr - 1, a), py(kr - 1, a));
+        }
+        g.setFill(new RadialGradient(0, 0, CRANK_LENGTH - 6, -8, 26, false, CycleMethod.NO_CYCLE,
+                new Stop(0, Color.web("#4a4d53")), new Stop(1, Color.web("#16171a"))));
+        g.fillOval(CRANK_LENGTH - 24, -24, 48, 48);
         g.restore();
 
         // hub
-        g.setFill(new RadialGradient(0, 0, -14, -18, 80, false, CycleMethod.NO_CYCLE,
-                new Stop(0, Color.web("#c9ccd2")), new Stop(0.55, Color.web("#6c7078")), new Stop(1, Color.web("#2b2d31"))));
+        g.setFill(new RadialGradient(0, 0, -16, -20, 84, false, CycleMethod.NO_CYCLE,
+                new Stop(0, Color.web("#d5d8de")), new Stop(0.5, Color.web("#727780")), new Stop(1, Color.web("#2a2c31"))));
         g.fillOval(-62, -62, 124, 124);
         g.setStroke(Color.rgb(0, 0, 0, 0.6));
         g.setLineWidth(2);
         g.strokeOval(-62, -62, 124, 124);
-        g.setFill(Color.web("#1b1c1f"));
+        g.setFill(Color.web("#1a1b1e"));
         g.fillOval(-14, -14, 28, 28);
     }
 
-    // ------------------------------------------------------------------ interaction
+    // ------------------------------------------------------------------ input
 
-    private enum Target { NONE, CRANK, LEVER, RESULT_WHEEL, COUNTER_WHEEL, RESULT_PLACE }
-
-    private record Hit(Target target, int index) {
+    private double localX(double mx) {
+        return (mx - originX) / unit;
     }
 
-    private Hit hitTest(double mx, double my) {
-        double x = (mx - originX) / unit;
-        double y = (my - originY) / unit;
-        double r = Math.hypot(x, y);
+    private double localY(double my) {
+        return (my - originY) / unit;
+    }
 
-        double kx = Math.cos(Math.toRadians(CRANK_REST_DEG)) * CRANK_LENGTH;
-        double ky = Math.sin(Math.toRadians(CRANK_REST_DEG)) * CRANK_LENGTH;
-        if (r < 80 || Math.hypot(x - kx, y - ky) < 52) {
-            return new Hit(Target.CRANK, 0);
+    /** Screen angle (degrees, clockwise from 3 o'clock) of a point. */
+    private static double screenAngle(double x, double y) {
+        return Math.toDegrees(Math.atan2(y, x));
+    }
+
+    private Grab hitGrab(double x, double y) {
+        double r = Math.hypot(x, y);
+        double ka = Math.toRadians(crankScreenAngle());
+        double kx = Math.cos(ka) * CRANK_LENGTH;
+        double ky = Math.sin(ka) * CRANK_LENGTH;
+        if (Math.hypot(x - kx, y - ky) < 56) {
+            return Grab.CRANK;
         }
-        double lx = px(444, LEVER_REST_DEG);
-        double ly = py(444, LEVER_REST_DEG);
-        if (Math.hypot(x - lx, y - ly) < 42) {
-            return new Hit(Target.LEVER, 0);
+        if (r < 72) {
+            return Grab.HUB;
         }
-        for (int p = 1; p <= CurtaMachine.RESULT_DIGITS; p++) {
-            double a = resultDeg(p);
-            if (inWindow(x, y, a)) {
-                return new Hit(Target.RESULT_WHEEL, p);
+        double la = leverAngle + carriageOffset;
+        if (Math.hypot(x - px(441, la), y - py(441, la)) < 46) {
+            return Grab.LEVER;
+        }
+        if (r >= 290 && r <= 446) {
+            return Grab.CARRIAGE;
+        }
+        return Grab.NONE;
+    }
+
+    private void onPress(MouseEvent e) {
+        if (e.getButton() != MouseButton.PRIMARY) {
+            return;
+        }
+        requestFocus();
+        double x = localX(e.getX());
+        double y = localY(e.getY());
+        pressX = e.getX();
+        pressY = e.getY();
+        dragged = false;
+        grab = hitGrab(x, y);
+        pressAngle = screenAngle(x, y);
+        pressOffset = carriageOffset;
+        detentPosition = machine.getCarriagePosition();
+        if (grab == Grab.CRANK && crankMode == CrankMode.AUTO) {
+            grab = Grab.NONE;
+        }
+        if (grab == Grab.LEVER && leverMode == LeverMode.AUTO) {
+            grab = Grab.NONE;
+        }
+        if (grab != Grab.NONE) {
+            canvas.setCursor(Cursor.CLOSED_HAND);
+            ensureTimer();
+        }
+    }
+
+    private void onDrag(MouseEvent e) {
+        if (grab == Grab.NONE) {
+            return;
+        }
+        double x = localX(e.getX());
+        double y = localY(e.getY());
+        if (!dragged && Math.hypot(e.getX() - pressX, e.getY() - pressY) < 4) {
+            return;
+        }
+        boolean firstMove = !dragged;
+        dragged = true;
+        switch (grab) {
+            case CRANK -> dragCrank(x, y);
+            case LEVER -> dragLever(x, y, firstMove);
+            case CARRIAGE -> dragCarriage(x, y, firstMove);
+            default -> { }
+        }
+    }
+
+    private void dragCrank(double x, double y) {
+        if (Math.hypot(x, y) < 30) {
+            return; // too close to the axis to read a direction
+        }
+        double delta = normalize180(screenAngle(x, y) - crankScreenAngle());
+        if (delta <= 0) {
+            return; // the ratchet only lets the crank go clockwise
+        }
+        delta = Math.min(delta, 50);
+        if (turnChange == null && delta < 8) {
+            return; // the crank sits in its stop until it is pushed on deliberately
+        }
+        if (turnChange == null) {
+            Change change = actions.beginTurn();
+            if (change == null) {
+                grab = Grab.NONE;
+                canvas.setCursor(Cursor.DEFAULT);
+                return;
             }
-            if (p <= CurtaMachine.CARRIAGE_POSITIONS && Math.hypot(x - px(420, a), y - py(420, a)) < 20) {
-                return new Hit(Target.RESULT_PLACE, p);
+            turnChange = change;
+            carriesPlayed = false;
+            crankMode = CrankMode.MANUAL;
+        }
+        if (advanceCrank(delta / 360.0)) {
+            // back in the stop; any overshoot is lost, keep cranking to start the next turn
+            crankMode = CrankMode.IDLE;
+            actions.turnCompleted();
+        }
+        draw();
+        frameListener.run();
+    }
+
+    private void dragLever(double x, double y, boolean firstMove) {
+        if (firstMove) {
+            if (!actions.beginSweep()) {
+                grab = Grab.NONE;
+                canvas.setCursor(Cursor.DEFAULT);
+                return;
+            }
+            sweepOpen = true;
+            leverMode = LeverMode.MANUAL;
+        }
+        double local = -screenAngle(x, y) - carriageOffset; // to counter-clockwise carriage degrees
+        double delta = normalize180(local - leverAngle);
+        delta = Math.max(-40, Math.min(40, delta));
+        moveLever(leverAngle + delta);
+        draw();
+    }
+
+    private void dragCarriage(double x, double y, boolean firstMove) {
+        if (firstMove) {
+            if (!actions.beginCarriageLift()) {
+                grab = Grab.NONE;
+                canvas.setCursor(Cursor.DEFAULT);
+                return;
+            }
+            carriageLifted = true;
+            sounds.play(Sound.LIFT);
+        }
+        double delta = -normalize180(screenAngle(x, y) - pressAngle); // screen clockwise -> negative offset
+        double offset = pressOffset + delta;
+        double min = offsetFor(CurtaMachine.CARRIAGE_POSITIONS);
+        offset = Math.max(min - 4, Math.min(4, offset));
+        carriageOffset = offset;
+        int pos = positionFor(offset);
+        if (pos != detentPosition) {
+            detentPosition = pos;
+            sounds.play(Sound.DETENT, 0.8f);
+        }
+        draw();
+        frameListener.run();
+    }
+
+    private void onRelease(MouseEvent e) {
+        if (e.getButton() != MouseButton.PRIMARY) {
+            return;
+        }
+        Grab released = grab;
+        grab = Grab.NONE;
+        canvas.setCursor(Cursor.DEFAULT);
+        double x = localX(e.getX());
+        double y = localY(e.getY());
+
+        switch (released) {
+            case HUB -> {
+                if (!dragged) {
+                    actions.toggleCrankPull();
+                }
+            }
+            case LEVER -> {
+                if (dragged && leverMode == LeverMode.MANUAL) {
+                    leverTarget = nearestStop(leverAngle);
+                    leverMode = LeverMode.AUTO;
+                    leverDone = null;
+                }
+            }
+            case CARRIAGE -> {
+                if (dragged && carriageLifted) {
+                    carriageSettling = true;
+                    actions.endCarriageLift(positionFor(carriageOffset)); // model fires while still "lifted"
+                    carriageLifted = false;
+                } else if (!dragged) {
+                    clickOnCarriage(x, y);
+                }
+            }
+            case CRANK -> {
+                if (hasPartialTurn()) {
+                    actions.hint("Finish the turn \u2014 the crank must come round to its stop before anything else moves.");
+                }
+            }
+            default -> { }
+        }
+        ensureTimer();
+    }
+
+    private void clickOnCarriage(double x, double y) {
+        double off = carriageOffset;
+        for (int p = 1; p <= CurtaMachine.RESULT_DIGITS; p++) {
+            if (inWindow(x, y, resultDeg(p) + off)) {
+                actions.toggleResultMarker(p);
+                return;
             }
         }
         for (int p = 1; p <= CurtaMachine.COUNTER_DIGITS; p++) {
-            if (inWindow(x, y, counterDeg(p))) {
-                return new Hit(Target.COUNTER_WHEEL, p);
+            if (inWindow(x, y, counterDeg(p) + off)) {
+                actions.toggleCounterMarker(p);
+                return;
             }
         }
-        return new Hit(Target.NONE, 0);
     }
 
     private static boolean inWindow(double x, double y, double deg) {
-        double cx = px(WHEEL_RADIUS, deg);
-        double cy = py(WHEEL_RADIUS, deg);
-        return Math.abs(x - cx) <= WINDOW_W / 2 + 4 && Math.abs(y - cy) <= WINDOW_H / 2 + 4;
+        return Math.abs(x - px(WHEEL_RADIUS, deg)) <= WINDOW_W / 2 + 5
+                && Math.abs(y - py(WHEEL_RADIUS, deg)) <= WINDOW_H / 2 + 5;
     }
 
     private void onMove(MouseEvent e) {
-        Hit hit = hitTest(e.getX(), e.getY());
-        canvas.setCursor(hit.target() == Target.NONE ? Cursor.DEFAULT : Cursor.HAND);
-        actions.hint(switch (hit.target()) {
-            case CRANK -> "Click the crank to make one full turn ("
-                    + (machine.isCrankPulled() ? "subtractive" : "additive") + ").";
-            case LEVER -> "Click the clearing lever to sweep it once around: clears result and counter.";
-            case RESULT_WHEEL -> "Click to place the result decimal marker to the right of place " + hit.index() + ".";
-            case COUNTER_WHEEL -> "Click to place the counter decimal marker to the right of place " + hit.index() + ".";
-            case RESULT_PLACE -> "Click to lift and set the carriage to position " + hit.index() + ".";
+        double x = localX(e.getX());
+        double y = localY(e.getY());
+        Grab g = hitGrab(x, y);
+        canvas.setCursor(g == Grab.NONE ? Cursor.DEFAULT : Cursor.OPEN_HAND);
+        actions.hint(switch (g) {
+            case CRANK -> hasPartialTurn()
+                    ? "Keep turning clockwise until the crank reaches its stop."
+                    : "Grab the knob and turn the crank clockwise one full revolution ("
+                    + (machine.isCrankPulled() ? "subtracts" : "adds") + " the setting).";
+            case HUB -> machine.isCrankPulled()
+                    ? "Click the hub to push the crank down (add)."
+                    : "Click the hub to pull the crank up (subtract) \u2014 the red ring shows.";
+            case LEVER -> "Drag the clearing lever around the ring: every wheel it passes goes to zero.";
+            case CARRIAGE -> "Twist the carriage to lift it into another position \u2014 click a wheel for a decimal marker.";
             case NONE -> null;
         });
     }
 
-    private void onClick(MouseEvent e) {
-        if (!e.isStillSincePress()) {
-            return;
-        }
-        Hit hit = hitTest(e.getX(), e.getY());
-        switch (hit.target()) {
-            case CRANK -> actions.turnCrank();
-            case LEVER -> actions.clearAll();
-            case RESULT_WHEEL -> actions.toggleResultMarker(hit.index());
-            case COUNTER_WHEEL -> actions.toggleCounterMarker(hit.index());
-            case RESULT_PLACE -> actions.moveCarriage(hit.index());
-            case NONE -> { }
-        }
+    private void onScroll(ScrollEvent e) {
+        e.consume();
     }
 
-    private void onScroll(ScrollEvent e) {
-        if (e.getDeltaY() == 0) {
-            return;
+    // ------------------------------------------------------------------ textures & icon
+
+    static Image makeGrain(int size, long seed) {
+        WritableImage img = new WritableImage(size, size);
+        PixelWriter pw = img.getPixelWriter();
+        Random r = new Random(seed);
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                double n = r.nextDouble();
+                int a = (int) (n * n * 70);
+                int c = r.nextBoolean() ? 255 : 0;
+                pw.setArgb(x, y, (a << 24) | (c << 16) | (c << 8) | c);
+            }
         }
-        int next = machine.getCarriagePosition() + (e.getDeltaY() > 0 ? 1 : -1);
-        if (next >= 1 && next <= CurtaMachine.CARRIAGE_POSITIONS) {
-            actions.moveCarriage(next);
-        }
-        e.consume();
+        return img;
     }
 
     /** Draws a small rendition of the machine for the window icon. */
@@ -676,11 +1267,10 @@ public final class CarriageView extends Region {
         g.setFill(Color.web("#9aa0a8"));
         g.fillOval(-110, -110, 220, 220);
         g.save();
-        g.rotate(CRANK_REST_DEG);
+        g.rotate(50);
         g.fillRoundRect(-40, -45, 300, 90, 90, 90);
         g.fillOval(190, -85, 170, 170);
         g.restore();
         g.restore();
     }
-
 }

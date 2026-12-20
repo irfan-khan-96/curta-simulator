@@ -181,3 +181,24 @@
 .guide-title { -fx-font-size: 22px; -fx-font-weight: bold; -fx-text-fill: #f3efe4; -fx-padding: 0 0 6 0; }
 .guide-heading { -fx-font-size: 15px; -fx-font-weight: bold; -fx-text-fill: #e0a23a; -fx-padding: 14 0 2 0; }
 .guide-text { -fx-text-fill: #d2cec5; -fx-font-size: 13px; -fx-line-spacing: 2; }
+
+/* ---------- hands-on layout ---------- */
+.desk {
+    -fx-background-color: radial-gradient(center 40% 45%, radius 75%, #2b2a28 0%, #1a1918 55%, #0e0e0d 100%);
+}
+.view-caption { -fx-text-fill: #a39d90; -fx-font-size: 11px; -fx-font-weight: bold; }
+.view-caption-detail { -fx-text-fill: #6c685f; -fx-font-size: 11px; }
+
+.toolbar {
+    -fx-background-color: #1c1d20;
+    -fx-border-color: transparent transparent #2b2e33 transparent;
+    -fx-padding: 7 16;
+}
+.toolbar-title { -fx-text-fill: #f3efe4; -fx-font-size: 15px; -fx-font-weight: bold; }
+.toolbar-subtitle { -fx-text-fill: #7d838b; -fx-font-size: 12px; -fx-padding: 0 0 0 6; }
+.toolbar-toggle, .toolbar-button { -fx-padding: 5 13; }
+.toolbar-toggle:selected { -fx-background-color: #e0a23a; -fx-text-fill: #17181b; -fx-font-weight: bold; }
+
+.assist-pane, .assist-pane > .viewport { -fx-background-color: #17181b; }
+.assist-pane { -fx-border-color: transparent transparent transparent #2b2e33; }
+.assist { -fx-background-color: #17181b; }

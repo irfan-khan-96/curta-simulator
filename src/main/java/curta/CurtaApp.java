@@ -2,6 +2,7 @@ package curta;
 
 import curta.ui.CarriageView;
 import curta.ui.MainWindow;
+import curta.ui.Sounds;
 import javafx.application.Application;
 import javafx.geometry.Rectangle2D;
 import javafx.scene.SnapshotParameters;
@@ -24,11 +25,12 @@ public final class CurtaApp extends Application {
         double width = Math.min(1440, screen.getWidth() * 0.94);
         double height = Math.min(960, screen.getHeight() * 0.94);
 
+        Sounds.get().start();
         MainWindow window = new MainWindow(stage);
         stage.setScene(window.createScene(width, height));
         stage.setTitle("Curta Type II Simulator");
-        stage.setMinWidth(1060);
-        stage.setMinHeight(760);
+        stage.setMinWidth(960);
+        stage.setMinHeight(640);
         stage.getIcons().addAll(icon(16), icon(32), icon(64), icon(128));
         stage.setOnHidden(e -> closeOtherWindows(stage));
         stage.show();

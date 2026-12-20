@@ -8,9 +8,9 @@ import curta.model.Registers;
 import java.util.function.Consumer;
 
 /**
- * Mediates between user input and the machine, enforcing the mechanical interlocks: while the crank
- * or the clearing lever is in motion nothing else can be operated. Quick repeated turns are queued
- * (up to two ahead) so holding the turn key works like steady cranking.
+ * Mediates between the hands (mouse, keyboard, assist panel) and the machine, enforcing the
+ * mechanical interlocks: while the crank is away from its stop, the carriage is lifted or the clearing
+ * lever is moving, nothing else can be operated.
  */
 public final class MachineController {
 
@@ -39,17 +39,57 @@ public final class MachineController {
         return POWERS[position - 1];
     }
 
+    public boolean isBusy() {
+        return busy;
+    }
+
     private boolean refuseWhileBusy() {
         if (busy) {
-            status.accept("The mechanism is moving \u2014 wait until the crank is back at its stop.");
+            status.accept(view.hasPartialTurn()
+                    ? "The crank is part-way round \u2014 finish the turn first."
+                    : "The mechanism is moving \u2014 wait until it is at rest.");
             return true;
         }
         return false;
     }
 
-    private void runAnimated(Change change) {
+    // ------------------------------------------------------------------ crank
+
+    /** One full turn by itself (Space, Enter, Turn button). Finishes a hand-started turn first. */
+    public void turn() {
+        if (view.hasPartialTurn()) {
+            view.finishPartialTurn();
+            return;
+        }
+        if (busy) {
+            if (queuedTurns < MAX_QUEUED_TURNS) {
+                queuedTurns++;
+            }
+            return;
+        }
+        doTurn();
+    }
+
+    private void doTurn() {
         busy = true;
-        view.animate(change, this::mechanismAtRest);
+        Change change = machine.turn();
+        reportTurn();
+        view.autoTurn(change, this::mechanismAtRest);
+    }
+
+    /** The hand has started to move the crank. */
+    public Change beginManualTurn() {
+        if (refuseWhileBusy()) {
+            return null;
+        }
+        busy = true;
+        Change change = machine.turn();
+        reportTurn();
+        return change;
+    }
+
+    public void manualTurnCompleted() {
+        mechanismAtRest();
     }
 
     private void mechanismAtRest() {
@@ -61,27 +101,13 @@ public final class MachineController {
         }
     }
 
-    // ------------------------------------------------------------------ crank
-
-    public void turn() {
-        if (busy) {
-            if (queuedTurns < MAX_QUEUED_TURNS) {
-                queuedTurns++;
-            }
-            return;
-        }
-        doTurn();
-    }
-
-    private void doTurn() {
-        Change change = machine.turn();
+    private void reportTurn() {
         boolean subtract = machine.isCrankPulled();
         long setting = machine.getSettingValue();
         status.accept((subtract ? "Subtractive" : "Additive") + " turn at position " + machine.getCarriagePosition()
                 + ":  " + (subtract ? "\u2212 " : "+ ") + Registers.reading(setting, machine.getSettingDecimals())
                 + " " + powerLabel(machine.getCarriagePosition())
-                + (setting == 0 ? "   (sliders are at zero \u2014 only the counter moves)" : ""));
-        runAnimated(change);
+                + (setting == 0 ? "   (all sliders at zero \u2014 only the counter moves)" : ""));
     }
 
     public void setCrankPulled(boolean pulled) {
@@ -90,8 +116,8 @@ public final class MachineController {
         }
         machine.setCrankPulled(pulled);
         status.accept(pulled
-                ? "Crank pulled up \u2014 turns now subtract the setting (red collar visible)."
-                : "Crank pushed down \u2014 turns now add the setting.");
+                ? "Crank pulled up \u2014 turns now subtract (red collar visible)."
+                : "Crank pushed down \u2014 turns now add.");
     }
 
     public void toggleCrank() {
@@ -104,7 +130,7 @@ public final class MachineController {
         }
         machine.setCounterReversed(reversed);
         status.accept(reversed
-                ? "Reversing lever down \u2014 subtractive turns now count up (use for division)."
+                ? "Reversing lever down \u2014 subtractive turns now count up (division)."
                 : "Reversing lever up \u2014 additive turns count up, subtractive turns count down.");
     }
 
@@ -119,8 +145,7 @@ public final class MachineController {
             return;
         }
         machine.setCarriagePosition(position);
-        status.accept("Carriage lifted and set to position " + position + " \u2014 the setting now enters "
-                + powerLabel(position) + ".");
+        reportCarriage(position);
     }
 
     public void shiftCarriage(int delta) {
@@ -132,31 +157,69 @@ public final class MachineController {
         setCarriage(next);
     }
 
-    // ------------------------------------------------------------------ clearing & undo
+    public boolean beginCarriageLift() {
+        if (refuseWhileBusy()) {
+            return false;
+        }
+        busy = true;
+        status.accept("Carriage lifted \u2014 twist it to the position you want and let go.");
+        return true;
+    }
+
+    public void endCarriageLift(int position) {
+        machine.setCarriagePosition(position);
+        busy = false;
+        reportCarriage(position);
+    }
+
+    private void reportCarriage(int position) {
+        status.accept("Carriage in position " + position + " \u2014 the setting now enters " + powerLabel(position) + ".");
+    }
+
+    // ------------------------------------------------------------------ clearing lever
+
+    public boolean beginSweep() {
+        if (refuseWhileBusy()) {
+            return false;
+        }
+        busy = true;
+        machine.beginClearSweep();
+        return true;
+    }
+
+    public void sweepResult(int place) {
+        machine.sweepResultPlace(place);
+    }
+
+    public void sweepCounter(int place) {
+        machine.sweepCounterPlace(place);
+    }
+
+    public void endSweep() {
+        machine.endClearSweep();
+        busy = false;
+        status.accept("Clearing lever back in its stop.");
+    }
 
     public void clearResult() {
-        if (refuseWhileBusy()) {
-            return;
+        if (!refuseWhileBusy()) {
+            view.autoSweep(CarriageView.SweepTarget.RESULT, null);
         }
-        status.accept("Clearing lever swept across the result register.");
-        runAnimated(machine.clearResult());
     }
 
     public void clearCounter() {
-        if (refuseWhileBusy()) {
-            return;
+        if (!refuseWhileBusy()) {
+            view.autoSweep(CarriageView.SweepTarget.COUNTER, null);
         }
-        status.accept("Clearing lever swept across the revolution counter.");
-        runAnimated(machine.clearCounter());
     }
 
     public void clearAll() {
-        if (refuseWhileBusy()) {
-            return;
+        if (!refuseWhileBusy()) {
+            view.autoSweep(CarriageView.SweepTarget.BOTH, null);
         }
-        status.accept("Clearing lever turned once around \u2014 result and counter cleared.");
-        runAnimated(machine.clearAll());
     }
+
+    // ------------------------------------------------------------------ undo
 
     public void undo() {
         if (refuseWhileBusy()) {
@@ -167,8 +230,9 @@ public final class MachineController {
             status.accept("Nothing to undo.");
             return;
         }
+        busy = true;
         status.accept("Last operation undone.");
-        runAnimated(change);
+        view.animate(change, () -> busy = false);
     }
 
     // ------------------------------------------------------------------ setting
@@ -177,7 +241,8 @@ public final class MachineController {
         if (machine.getSettingDigit(slot) == digit) {
             return;
         }
-        if (refuseWhileBusy()) {
+        if (busy) {
+            status.accept("The sliders are locked while the mechanism moves.");
             return;
         }
         machine.setSettingDigit(slot, digit);
@@ -194,7 +259,7 @@ public final class MachineController {
     /** @return an error message, or {@code null} when the value was set. */
     public String enterSetting(String text) {
         if (busy) {
-            return "The sliders are locked while the crank turns.";
+            return "The sliders are locked while the mechanism moves.";
         }
         try {
             NumberEntry.Parsed parsed = NumberEntry.parse(text);

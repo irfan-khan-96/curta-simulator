@@ -19,6 +19,7 @@ import javafx.scene.control.ListView;
 import javafx.scene.control.Menu;
 import javafx.scene.control.MenuBar;
 import javafx.scene.control.MenuItem;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.control.SeparatorMenuItem;
 import javafx.scene.control.TextField;
 import javafx.scene.control.TextInputControl;
@@ -36,6 +37,7 @@ import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
+import javafx.scene.layout.RowConstraints;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.text.Text;
@@ -45,20 +47,30 @@ import javafx.stage.Stage;
 import java.util.List;
 import java.util.Objects;
 
-/** Builds and wires the main window. */
+/**
+ * Builds the main window: the machine itself (top and side views, operated by hand) fills the
+ * window; the assist drawer with readings, flat sliders, buttons and journal is optional.
+ */
 public final class MainWindow {
 
-    private static final String READY = "Ready \u2014 set a number on the sliders and turn the crank.";
+    private static final String READY = "Hands on: drag the slider knobs down on the side, then grab the crank knob and turn it clockwise.";
 
     private final CurtaMachine machine = new CurtaMachine();
     private final MachineController controller;
     private final Stage stage;
+    private final Sounds sounds = Sounds.get();
 
     private final Label statusLabel = new Label(READY);
     private String lastMessage = READY;
-    private String hint;
 
     private CarriageView carriageView;
+    private CylinderView cylinderView;
+    private ScrollPane assistPane;
+    private final ToggleButton assistToggle = new ToggleButton("Assist panel");
+    private final ToggleButton soundToggle = new ToggleButton("Sound on");
+    private final CheckMenuItem assistMenuItem = new CheckMenuItem("Assist panel");
+    private final CheckMenuItem soundMenuItem = new CheckMenuItem("Sound");
+
     private final TextFlow resultFlow = new TextFlow();
     private final TextFlow counterFlow = new TextFlow();
     private final TextFlow settingFlow = new TextFlow();
@@ -88,13 +100,48 @@ public final class MainWindow {
     public Scene createScene(double width, double height) {
         carriageView = new CarriageView(machine, new CarriageView.Actions() {
             @Override
-            public void turnCrank() {
-                controller.turn();
+            public Change beginTurn() {
+                return controller.beginManualTurn();
             }
 
             @Override
-            public void clearAll() {
-                controller.clearAll();
+            public void turnCompleted() {
+                controller.manualTurnCompleted();
+            }
+
+            @Override
+            public boolean beginSweep() {
+                return controller.beginSweep();
+            }
+
+            @Override
+            public void sweepResult(int place) {
+                controller.sweepResult(place);
+            }
+
+            @Override
+            public void sweepCounter(int place) {
+                controller.sweepCounter(place);
+            }
+
+            @Override
+            public void endSweep() {
+                controller.endSweep();
+            }
+
+            @Override
+            public boolean beginCarriageLift() {
+                return controller.beginCarriageLift();
+            }
+
+            @Override
+            public void endCarriageLift(int position) {
+                controller.endCarriageLift(position);
+            }
+
+            @Override
+            public void toggleCrankPull() {
+                controller.toggleCrank();
             }
 
             @Override
@@ -108,8 +155,31 @@ public final class MainWindow {
             }
 
             @Override
-            public void moveCarriage(int position) {
-                controller.setCarriage(position);
+            public void hint(String text) {
+                showHint(text);
+            }
+        });
+        controller.attach(carriageView);
+
+        cylinderView = new CylinderView(machine, carriageView, new CylinderView.Actions() {
+            @Override
+            public void setDigit(int slot, int digit) {
+                controller.setDigit(slot, digit);
+            }
+
+            @Override
+            public void toggleSettingMarker(int slider) {
+                controller.toggleSettingMarker(slider);
+            }
+
+            @Override
+            public void setCrankPulled(boolean pulled) {
+                controller.setCrankPulled(pulled);
+            }
+
+            @Override
+            public void toggleReversing() {
+                controller.toggleReversing();
             }
 
             @Override
@@ -117,8 +187,145 @@ public final class MainWindow {
                 showHint(text);
             }
         });
-        controller.attach(carriageView);
+        carriageView.setFrameListener(cylinderView::refresh);
 
+        // ---- the machine on the desk
+        GridPane desk = new GridPane();
+        desk.getStyleClass().add("desk");
+        desk.setHgap(10);
+        desk.setPadding(new Insets(10, 18, 6, 18));
+        ColumnConstraints topCol = new ColumnConstraints();
+        topCol.setPercentWidth(57);
+        ColumnConstraints sideCol = new ColumnConstraints();
+        sideCol.setPercentWidth(43);
+        desk.getColumnConstraints().addAll(topCol, sideCol);
+        RowConstraints captionRow = new RowConstraints();
+        RowConstraints viewRow = new RowConstraints();
+        viewRow.setVgrow(Priority.ALWAYS);
+        desk.getRowConstraints().addAll(captionRow, viewRow);
+        desk.add(caption("From above", "crank \u00b7 carriage \u00b7 clearing lever \u00b7 result and counter"), 0, 0);
+        desk.add(caption("From the side", "sliders \u00b7 check windows \u00b7 reversing lever at the back"), 1, 0);
+        desk.add(carriageView, 0, 1);
+        desk.add(cylinderView, 1, 1);
+        GridPane.setHgrow(carriageView, Priority.ALWAYS);
+        GridPane.setVgrow(carriageView, Priority.ALWAYS);
+        GridPane.setHgrow(cylinderView, Priority.ALWAYS);
+        GridPane.setVgrow(cylinderView, Priority.ALWAYS);
+        carriageView.setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
+        cylinderView.setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
+
+        // ---- assist drawer
+        assistPane = new ScrollPane(buildAssist());
+        assistPane.setFitToWidth(true);
+        assistPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        assistPane.getStyleClass().add("assist-pane");
+        assistPane.setPrefWidth(600);
+        assistPane.setMinWidth(600);
+        assistPane.setVisible(false);
+        assistPane.setManaged(false);
+
+        BorderPane center = new BorderPane(desk);
+        center.setRight(assistPane);
+
+        // ---- status bar
+        statusLabel.getStyleClass().add("status-text");
+        statusLabel.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(statusLabel, Priority.ALWAYS);
+        Label keys = new Label("Space turn  \u00b7  \u2190/\u2192 carriage  \u00b7  \u2191/\u2193 crank  \u00b7  R lever  \u00b7  Del clear  \u00b7  Ctrl+Z undo  \u00b7  F1 guide");
+        keys.getStyleClass().add("status-keys");
+        keys.setMinWidth(Region.USE_PREF_SIZE);
+        HBox statusBar = new HBox(16, statusLabel, keys);
+        statusBar.getStyleClass().add("status-bar");
+        statusBar.setAlignment(Pos.CENTER_LEFT);
+
+        VBox top = new VBox(buildMenu(), buildToolbar());
+        BorderPane root = new BorderPane(center);
+        root.setTop(top);
+        root.setBottom(statusBar);
+
+        Scene scene = new Scene(root, width, height);
+        scene.getStylesheets().add(Objects.requireNonNull(
+                MainWindow.class.getResource("/curta/curta.css")).toExternalForm());
+        installKeys(scene);
+
+        root.addEventFilter(MouseEvent.MOUSE_PRESSED, e -> {
+            if (!(e.getTarget() instanceof Node n) || !isInside(n, entryField)) {
+                carriageView.requestFocus();
+            }
+        });
+
+        machine.addListener(this::onModelChange);
+        refresh();
+        refreshJournal();
+        Platform.runLater(carriageView::requestFocus);
+        return scene;
+    }
+
+    // ------------------------------------------------------------------ toolbar & assist toggle
+
+    private Node buildToolbar() {
+        Label title = new Label("CURTA  TYPE II");
+        title.getStyleClass().add("toolbar-title");
+        Label subtitle = new Label("mechanical calculator \u2014 operate it by hand");
+        subtitle.getStyleClass().add("toolbar-subtitle");
+
+        assistToggle.setFocusTraversable(false);
+        assistToggle.getStyleClass().add("toolbar-toggle");
+        assistToggle.setTooltip(new Tooltip("Show readings, typed entry, buttons and the journal (F2)"));
+        assistToggle.selectedProperty().addListener((o, a, on) -> setAssist(on));
+        assistMenuItem.selectedProperty().bindBidirectional(assistToggle.selectedProperty());
+
+        soundToggle.setFocusTraversable(false);
+        soundToggle.getStyleClass().add("toolbar-toggle");
+        soundToggle.setSelected(true);
+        soundToggle.setTooltip(new Tooltip("Mechanical sounds"));
+        soundToggle.selectedProperty().addListener((o, a, on) -> {
+            sounds.setEnabled(on);
+            soundToggle.setText(on ? "Sound on" : "Sound off");
+        });
+        soundMenuItem.selectedProperty().bindBidirectional(soundToggle.selectedProperty());
+
+        Button guide = button("Guide", "Operating guide (F1)");
+        guide.getStyleClass().add("toolbar-button");
+        guide.setOnAction(e -> HelpWindow.showGuide(stage));
+
+        HBox bar = new HBox(10, title, subtitle, spacer(), soundToggle, assistToggle, guide);
+        bar.setAlignment(Pos.CENTER_LEFT);
+        bar.getStyleClass().add("toolbar");
+        return bar;
+    }
+
+    private void setAssist(boolean on) {
+        assistPane.setVisible(on);
+        assistPane.setManaged(on);
+        carriageView.setGuides(on);
+        showMessage(on ? "Assist panel open \u2014 the amber band marks the result places the sliders reach."
+                : "Assist panel closed \u2014 operate the machine by hand.");
+    }
+
+    private static Node caption(String title, String detail) {
+        Label t = new Label(title.toUpperCase());
+        t.getStyleClass().add("view-caption");
+        Label d = new Label(detail);
+        d.getStyleClass().add("view-caption-detail");
+        HBox box = new HBox(10, t, d);
+        box.setAlignment(Pos.BASELINE_LEFT);
+        box.setPadding(new Insets(4, 6, 0, 6));
+        return box;
+    }
+
+    private static boolean isInside(Node node, Node container) {
+        for (Node n = node; n != null; n = n.getParent()) {
+            if (n == container) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------ assist drawer
+
+    private Node buildAssist() {
         SettingPanel settingPanel = new SettingPanel(machine, new SettingPanel.Actions() {
             @Override
             public void setDigit(int slot, int digit) {
@@ -135,76 +342,19 @@ public final class MainWindow {
                 showHint(text);
             }
         });
-
-        // ---- left column: carriage top view + readouts
-        StackPane carriageHolder = new StackPane(carriageView);
-        carriageHolder.getStyleClass().add("carriage-holder");
-        VBox carriageCard = card("Carriage \u2014 top view", carriageHolder);
-        VBox.setVgrow(carriageHolder, Priority.ALWAYS);
-        VBox.setVgrow(carriageCard, Priority.ALWAYS);
-
-        VBox leftColumn = new VBox(14, carriageCard, card("Readings", buildReadouts()));
-        HBox.setHgrow(leftColumn, Priority.ALWAYS);
-
-        // ---- right column: sliders, controls, journal
         StackPane settingHolder = new StackPane(settingPanel);
         settingHolder.setAlignment(Pos.CENTER);
-        VBox settingCard = card("Setting sliders", settingHolder);
-        VBox controlsCard = card("Controls", buildControls());
+
         VBox journalCard = buildJournalCard();
-        VBox.setVgrow(journalCard, Priority.ALWAYS);
-
-        VBox rightColumn = new VBox(14, settingCard, controlsCard, journalCard);
-        rightColumn.setMinWidth(Region.USE_PREF_SIZE);
-        rightColumn.setPrefWidth(600);
-
-        HBox content = new HBox(14, leftColumn, rightColumn);
-        content.setPadding(new Insets(14));
-        content.getStyleClass().add("content");
-
-        statusLabel.getStyleClass().add("status-text");
-        statusLabel.setMaxWidth(Double.MAX_VALUE);
-        HBox.setHgrow(statusLabel, Priority.ALWAYS);
-        Label keys = new Label("Space turn  \u00b7  \u2190/\u2192 carriage  \u00b7  \u2191/\u2193 crank  \u00b7  R lever  \u00b7  Del clear  \u00b7  Ctrl+Z undo  \u00b7  F1 guide");
-        keys.getStyleClass().add("status-keys");
-        keys.setMinWidth(Region.USE_PREF_SIZE);
-        HBox statusBar = new HBox(16, statusLabel, keys);
-        statusBar.getStyleClass().add("status-bar");
-        statusBar.setAlignment(Pos.CENTER_LEFT);
-
-        BorderPane root = new BorderPane(content);
-        root.setTop(buildMenu());
-        root.setBottom(statusBar);
-
-        Scene scene = new Scene(root, width, height);
-        scene.getStylesheets().add(Objects.requireNonNull(
-                MainWindow.class.getResource("/curta/curta.css")).toExternalForm());
-        installKeys(scene);
-
-        // clicking anywhere outside the entry field returns keyboard control to the machine
-        root.addEventFilter(MouseEvent.MOUSE_PRESSED, e -> {
-            if (!(e.getTarget() instanceof Node n) || !isInside(n, entryField)) {
-                carriageView.requestFocus();
-            }
-        });
-
-        machine.addListener(this::onModelChange);
-        refresh();
-        refreshJournal();
-        Platform.runLater(carriageView::requestFocus);
-        return scene;
+        VBox box = new VBox(12,
+                card("Readings", buildReadouts()),
+                card("Setting sliders (flat)", settingHolder),
+                card("Controls", buildControls()),
+                journalCard);
+        box.setPadding(new Insets(12, 14, 14, 4));
+        box.getStyleClass().add("assist");
+        return box;
     }
-
-    private static boolean isInside(Node node, Node container) {
-        for (Node n = node; n != null; n = n.getParent()) {
-            if (n == container) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    // ------------------------------------------------------------------ building blocks
 
     private static VBox card(String title, Node body) {
         Label heading = new Label(title.toUpperCase());
@@ -229,8 +379,7 @@ public final class MainWindow {
         addReadoutRow(grid, 2, "Setting", settingFlow, new Label(), "11 sliders");
 
         stateLabel.getStyleClass().add("state-line");
-        VBox box = new VBox(10, grid, stateLabel);
-        return box;
+        return new VBox(10, grid, stateLabel);
     }
 
     private static void addReadoutRow(GridPane grid, int row, String name, TextFlow flow, Label negative, String tip) {
@@ -249,13 +398,12 @@ public final class MainWindow {
         grid.setHgap(12);
         grid.setVgap(10);
         ColumnConstraints c0 = new ColumnConstraints();
-        c0.setMinWidth(78);
+        c0.setMinWidth(70);
         ColumnConstraints c1 = new ColumnConstraints();
         c1.setHgrow(Priority.ALWAYS);
         grid.getColumnConstraints().addAll(c0, c1);
 
-        // value entry
-        entryField.setPromptText("Type a value for the sliders, e.g. 8549.2");
+        entryField.setPromptText("Type a value, e.g. 8549.2");
         entryField.getStyleClass().add("entry-field");
         HBox.setHgrow(entryField, Priority.ALWAYS);
         Button setButton = button("Set", "Set the sliders to the typed value (Enter)");
@@ -279,14 +427,12 @@ public final class MainWindow {
         zeroButton.setOnAction(e -> controller.clearSetting());
         grid.addRow(0, rowLabel("Sliders"), new HBox(8, entryField, setButton, zeroButton));
 
-        // carriage
         ToggleButton[] positions = new ToggleButton[CurtaMachine.CARRIAGE_POSITIONS];
         for (int i = 0; i < positions.length; i++) {
             int p = i + 1;
             positions[i] = segment(Integer.toString(p), carriageGroup, p);
             positions[i].setTooltip(new Tooltip("Position " + p + ": setting enters " + MachineController.powerLabel(p)));
         }
-        HBox carriageSegments = segmented(positions);
         powerLabel.getStyleClass().add("power-label");
         carriageGroup.selectedToggleProperty().addListener((o, old, now) -> {
             if (keepSelected(carriageGroup, old, now) || syncing) {
@@ -295,16 +441,13 @@ public final class MainWindow {
             controller.setCarriage((Integer) now.getUserData());
             refresh();
         });
-        HBox carriageRow = new HBox(12, carriageSegments, powerLabel);
+        HBox carriageRow = new HBox(12, segmented(positions), powerLabel);
         carriageRow.setAlignment(Pos.CENTER_LEFT);
         grid.addRow(1, rowLabel("Carriage"), carriageRow);
 
-        // crank & reversing lever
         ToggleButton add = segment("Add \u2193", crankGroup, Boolean.FALSE);
         ToggleButton sub = segment("Subtract \u2191", crankGroup, Boolean.TRUE);
         sub.getStyleClass().add("subtract-segment");
-        add.setTooltip(new Tooltip("Crank pushed down: turns add the setting (\u2193)"));
-        sub.setTooltip(new Tooltip("Crank pulled up: turns subtract the setting (\u2191)"));
         crankGroup.selectedToggleProperty().addListener((o, old, now) -> {
             if (keepSelected(crankGroup, old, now) || syncing) {
                 return;
@@ -314,8 +457,6 @@ public final class MainWindow {
         });
         ToggleButton normal = segment("Normal", leverGroup, Boolean.FALSE);
         ToggleButton reversed = segment("Reversed", leverGroup, Boolean.TRUE);
-        normal.setTooltip(new Tooltip("Additive turns count +1, subtractive turns \u22121"));
-        reversed.setTooltip(new Tooltip("Subtractive turns count +1 \u2014 used for division (R)"));
         leverGroup.selectedToggleProperty().addListener((o, old, now) -> {
             if (keepSelected(leverGroup, old, now) || syncing) {
                 return;
@@ -323,22 +464,18 @@ public final class MainWindow {
             controller.setCounterReversed((Boolean) now.getUserData());
             refresh();
         });
-        Label counterLabel = rowLabel("Counter");
-        HBox modes = new HBox(12, segmented(add, sub), spacer(), counterLabel, segmented(normal, reversed));
+        HBox modes = new HBox(12, segmented(add, sub), spacer(), rowLabel("Counter"), segmented(normal, reversed));
         modes.setAlignment(Pos.CENTER_LEFT);
         grid.addRow(2, rowLabel("Crank"), modes);
 
-        // clearing
-        Button clearResult = button("Result", "Sweep the clearing lever across the result register");
-        Button clearCounter = button("Counter", "Sweep the clearing lever across the revolution counter");
-        Button clearBoth = button("Both", "Turn the clearing lever once around (Del)");
+        Button clearResult = button("Result", "Swing the clearing lever across the result register");
+        Button clearCounter = button("Counter", "Swing the clearing lever across the revolution counter");
+        Button clearBoth = button("Both", "Swing the clearing lever once around (Del)");
         clearResult.setOnAction(e -> controller.clearResult());
         clearCounter.setOnAction(e -> controller.clearCounter());
         clearBoth.setOnAction(e -> controller.clearAll());
-        HBox clears = new HBox(8, clearResult, clearCounter, clearBoth);
-        grid.addRow(3, rowLabel("Clear"), clears);
+        grid.addRow(3, rowLabel("Clear"), new HBox(8, clearResult, clearCounter, clearBoth));
 
-        // turn + undo
         Button turn = button("Turn crank", "One full turn of the crank (Space)");
         turn.getStyleClass().add("turn-button");
         turn.setMaxWidth(Double.MAX_VALUE);
@@ -348,9 +485,7 @@ public final class MainWindow {
         undo.getStyleClass().add("undo-button");
         undo.setOnAction(e -> controller.undo());
         undo.disableProperty().bind(undoMenuItem.disableProperty());
-        HBox turnRow = new HBox(8, turn, undo);
-        grid.add(turnRow, 0, 4, 2, 1);
-
+        grid.add(new HBox(8, turn, undo), 0, 4, 2, 1);
         return grid;
     }
 
@@ -368,8 +503,8 @@ public final class MainWindow {
         Label empty = new Label("Turns and clears are recorded here.");
         empty.getStyleClass().add("placeholder");
         journalView.setPlaceholder(empty);
-        journalView.setMinHeight(110);
-        VBox.setVgrow(journalView, Priority.ALWAYS);
+        journalView.setPrefHeight(240);
+        journalView.setMinHeight(160);
 
         VBox box = new VBox(8, header, journalView);
         box.getStyleClass().add("card");
@@ -381,6 +516,10 @@ public final class MainWindow {
         exit.setAccelerator(KeyCombination.keyCombination("Shortcut+Q"));
         exit.setOnAction(e -> stage.close());
         Menu file = new Menu("File", null, exit);
+
+        assistMenuItem.setAccelerator(KeyCombination.keyCombination("F2"));
+        soundMenuItem.setAccelerator(KeyCombination.keyCombination("Shortcut+M"));
+        Menu view = new Menu("View", null, assistMenuItem, soundMenuItem);
 
         MenuItem turn = new MenuItem("Turn crank   (Space)");
         turn.setOnAction(e -> controller.turn());
@@ -417,7 +556,7 @@ public final class MainWindow {
         about.setOnAction(e -> HelpWindow.showAbout(stage));
         Menu help = new Menu("Help", null, guide, about);
 
-        return new MenuBar(file, machineMenu, help);
+        return new MenuBar(file, view, machineMenu, help);
     }
 
     private void installKeys(Scene scene) {
@@ -492,7 +631,6 @@ public final class MainWindow {
         return box;
     }
 
-    /** Toggle groups here behave like radio buttons: a selected segment cannot be deselected. */
     private static boolean keepSelected(ToggleGroup group, Toggle old, Toggle now) {
         if (now == null) {
             if (old != null) {
@@ -523,12 +661,11 @@ public final class MainWindow {
     }
 
     private void showHint(String text) {
-        hint = text;
-        if (hint != null) {
+        if (text != null) {
             if (!statusLabel.getStyleClass().contains("hint")) {
                 statusLabel.getStyleClass().add("hint");
             }
-            statusLabel.setText(hint);
+            statusLabel.setText(text);
         } else {
             statusLabel.getStyleClass().remove("hint");
             statusLabel.setText(lastMessage);

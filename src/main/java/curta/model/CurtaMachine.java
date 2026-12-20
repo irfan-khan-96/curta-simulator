@@ -287,6 +287,72 @@ public final class CurtaMachine {
         return change;
     }
 
+    // ------------------------------------------------------------------ clearing lever sweep (wheel by wheel)
+
+    private boolean sweeping;
+    private boolean sweptResult;
+    private boolean sweptCounter;
+
+    /** The clearing lever starts to move. Wheels it passes are zeroed one by one. */
+    public void beginClearSweep() {
+        if (sweeping) {
+            return;
+        }
+        pushUndo();
+        sweeping = true;
+        sweptResult = false;
+        sweptCounter = false;
+    }
+
+    public boolean isSweeping() {
+        return sweeping;
+    }
+
+    /** The lever passes the result wheel at {@code place}; returns the digit it showed before. */
+    public int sweepResultPlace(int place) {
+        requireSweep();
+        int digit = getResultDigit(place);
+        long before = result;
+        result -= digit * POW10[place - 1];
+        sweptResult = true;
+        fire(new Change(Change.Kind.SWEEP, before, result, counter, counter, -1, -1));
+        return digit;
+    }
+
+    /** The lever passes the counter wheel at {@code place}; returns the digit it showed before. */
+    public int sweepCounterPlace(int place) {
+        requireSweep();
+        int digit = getCounterDigit(place);
+        long before = counter;
+        counter -= digit * POW10[place - 1];
+        sweptCounter = true;
+        fire(new Change(Change.Kind.SWEEP, result, result, before, counter, -1, -1));
+        return digit;
+    }
+
+    /** The lever has come to rest at one of its stops. */
+    public void endClearSweep() {
+        if (!sweeping) {
+            return;
+        }
+        sweeping = false;
+        if (!sweptResult && !sweptCounter) {
+            undoStack.poll(); // nothing happened
+            return;
+        }
+        JournalEntry.Kind kind = sweptResult && sweptCounter ? JournalEntry.Kind.CLEAR_ALL
+                : sweptResult ? JournalEntry.Kind.CLEAR_RESULT : JournalEntry.Kind.CLEAR_COUNTER;
+        journal.add(new JournalEntry(nextSequence++, kind, carriagePosition, false, counterReversed,
+                0, 0, 0, result, counter));
+        fireSimple(Change.Kind.JOURNAL);
+    }
+
+    private void requireSweep() {
+        if (!sweeping) {
+            throw new IllegalStateException("beginClearSweep() first");
+        }
+    }
+
     // ------------------------------------------------------------------ undo & journal
 
     private void pushUndo() {

@@ -169,6 +169,32 @@ class CurtaMachineTest {
     }
 
     @Test
+    void clearingLeverSweepsWheelByWheel() {
+        CurtaMachine m = new CurtaMachine();
+        m.setSettingValue(4321);
+        m.setCarriagePosition(3);
+        m.turn();                                   // result 432 100, counter 100
+        m.beginClearSweep();
+        assertEquals(1, m.sweepResultPlace(3));
+        assertEquals(432_000, m.getResult());
+        for (int p = 4; p <= CurtaMachine.RESULT_DIGITS; p++) {
+            m.sweepResultPlace(p);
+        }
+        m.endClearSweep();
+        assertEquals(0, m.getResult());
+        assertEquals(100, m.getCounter());
+        assertEquals(JournalEntry.Kind.CLEAR_RESULT, m.getJournal().get(1).kind());
+        m.undo();
+        assertEquals(432_100, m.getResult());
+
+        m.beginClearSweep();                         // lever moved but crossed no wheel
+        m.endClearSweep();
+        assertEquals(1, m.getJournal().size());      // journal unchanged: only the turn
+        m.undo();
+        assertEquals(0, m.getResult());              // undo goes back to before the turn
+    }
+
+    @Test
     void journalMergesIdenticalTurns() {
         CurtaMachine m = new CurtaMachine();
         m.setSettingValue(42);

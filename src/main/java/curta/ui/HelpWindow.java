@@ -36,24 +36,31 @@ public final class HelpWindow {
                 + "result register and an 8-place revolution counter. Every operation is a full turn of the crank; "
                 + "carries ripple through every place of both registers.");
 
-        heading(content, "The parts on screen");
-        bullet(content, "Setting sliders \u2014 the 11 slots on the side of the cylinder. Drag a knob, click a "
-                + "digit, scroll over a slot, or type a value in the Sliders field and press Enter. "
-                + "Slider 1 holds the units.");
-        bullet(content, "Result register \u2014 the 15 dark wheels on the upper arc of the carriage.");
-        bullet(content, "Revolution counter \u2014 the 8 light wheels on the lower arc. It counts turns, "
-                + "weighted by the carriage position.");
-        bullet(content, "Carriage position \u2014 the white arrow on the body. At position p the setting enters "
-                + "the result multiplied by 10^(p\u22121) and the counter steps in its p-th place. The amber "
-                + "band shows which result places the sliders reach.");
-        bullet(content, "Crank \u2014 pushed down it adds; pulled up (red collar visible) it subtracts.");
-        bullet(content, "Reversing lever \u2014 the two arrows in the right-hand gap. Normal: additive turns count "
-                + "+1, subtractive \u22121. Reversed (arrows opposed): subtractive turns count +1, as needed for division.");
-        bullet(content, "Clearing lever \u2014 the steel tab on the ring. One sweep across a register clears it; "
-                + "a full turn clears both. The sliders are cleared separately.");
-        bullet(content, "Decimal markers \u2014 click a wheel to put the marker to its right; click again to remove. "
-                + "Click a slider number to mark the setting. Markers do not affect the arithmetic, only the reading.");
-
+        heading(content, "Operating it by hand");
+        para(content, "The window shows the machine from above (left) and from the side (right), the way you see it "
+                + "held in the hand. Every part is moved with the mouse; the mechanism locks everything else while a "
+                + "part is in motion, just like the real interlocks.");
+        bullet(content, "Setting sliders \u2014 on the side of the cylinder. Pull a knob down its slot to the digit you "
+                + "want; the check windows on the shoulder show the set value. Slider 1 (units) is on the right. "
+                + "Drag the body sideways (or scroll) to turn the machine and reach the other sliders.");
+        bullet(content, "Crank \u2014 grab the knob in the top view and turn it clockwise. A ratchet stops it going "
+                + "back, and a turn only counts once the crank is round at its stop again. Listen for the teeth "
+                + "and the carry as the wheels step.");
+        bullet(content, "Add or subtract \u2014 click the crank hub (top view) or drag the crank shaft up or down "
+                + "(side view). Pulled up, the red collar shows and turns subtract.");
+        bullet(content, "Carriage \u2014 grab the ring of number wheels and twist it: it lifts, clicks through the "
+                + "positions and drops into its niche when you let go. The white arrow on the body marks the "
+                + "result place that receives the units of the setting (position 1 to 8).");
+        bullet(content, "Clearing lever \u2014 the steel tab on the ring. Drag it round: every wheel it passes is "
+                + "wiped to zero. Across the dark wheels clears the result, across the light wheels the counter, "
+                + "once round clears both. It always comes to rest in one of the two gaps.");
+        bullet(content, "Counter reversing lever \u2014 at the back of the body; turn the machine round to reach it "
+                + "and click it. Up (arrows alike): additive turns count up. Down (arrows opposed): subtractive turns "
+                + "count up, as needed for division.");
+        bullet(content, "Decimal markers \u2014 click a wheel to put a marker after it, or a check window for the "
+                + "setting. Markers only affect the reading, never the arithmetic.");
+        bullet(content, "Assist panel (F2) \u2014 optional: readings, typed entry, buttons and a journal of every "
+                + "turn. Space turns the crank once, the arrow keys move the carriage and pull the crank.");
         heading(content, "Keyboard");
         para(content, "Space or Enter: turn crank   \u00b7   \u2190 / \u2192: carriage to higher / lower position   "
                 + "\u00b7   \u2191 / \u2193: pull crank up / push down   \u00b7   S: toggle crank   \u00b7   "
@@ -67,7 +74,7 @@ public final class HelpWindow {
                 + "panel shows it as \u221247.");
 
         heading(content, "Multiplication \u2014 8 549.2 \u00d7 0.032 04");
-        step(content, "1", "Clear both registers. Type 8549.2 in the Sliders field (the setting marker goes after slider 1).");
+        step(content, "1", "Clear both registers. Set 8549.2 on the sliders and click the check window of slider 2 for the decimal marker (or type 8549.2 in the assist panel).");
         step(content, "2", "Carriage at position 1: four additive turns (multiplier digit 4).");
         step(content, "3", "Position 2: no turns (digit 0). Position 3: two turns. Position 4: three turns.");
         step(content, "4", "The counter shows 3204 \u2014 the multiplier. Place the result marker 1 + 5 = 6 places "
@@ -118,7 +125,7 @@ public final class HelpWindow {
         Alert alert = new Alert(Alert.AlertType.INFORMATION);
         alert.initOwner(owner);
         alert.setTitle("About");
-        alert.setHeaderText("Curta Type II Simulator 1.0");
+        alert.setHeaderText("Curta Type II Simulator 1.1");
         alert.setContentText("A faithful behavioural model of the Curta Type II mechanical calculator: "
                 + "11 setting sliders, 15-place result register, 8-place revolution counter, 8 carriage positions, "
                 + "additive and subtractive crank, counter reversing lever and clearing lever.\n\n"

@@ -11,7 +11,7 @@ public record Change(Kind kind,
                      int resultDirection, int counterDirection) {
 
     public enum Kind {
-        TURN, CLEAR_RESULT, CLEAR_COUNTER, CLEAR_ALL, UNDO,
+        TURN, CLEAR_RESULT, CLEAR_COUNTER, CLEAR_ALL, UNDO, SWEEP,
         SETTING, CARRIAGE, LEVERS, MARKERS, JOURNAL
     }
 

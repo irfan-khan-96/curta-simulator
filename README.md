@@ -37,11 +37,23 @@ To build it yourself (JDK 17 required for `jpackage`):
 ```
 
 - `build\jpackage\CurtaSimulator\CurtaSimulator.exe` — portable application folder
-- `build\distributions\CurtaSimulator-1.0.0-windows.zip` — the same folder, zipped
+- `build\distributions\CurtaSimulator-1.1.0-windows.zip` — the same folder, zipped
 
 The icon is `packaging\curta.ico`.
 
-## Using it
+## Using it by hand
+
+The machine fills the window, seen from above and from the side. Every part moves with the mouse:
+
+- **Sliders** (side view): pull a knob down its slot; the check windows on the shoulder show the set value. Drag the body sideways or scroll to turn the machine in your hand.
+- **Crank** (top view): grab the knob and turn it clockwise a full revolution. A ratchet blocks reverse turning, and nothing else moves until the crank is back at its stop.
+- **Add/subtract**: click the crank hub, or drag the crank shaft up/down in the side view (red collar = subtract).
+- **Carriage**: grab the ring of wheels and twist it to another position; it clicks through the detents and drops in.
+- **Clearing lever**: drag the steel tab around the ring; each wheel it passes is wiped to zero.
+- **Reversing lever**: at the back of the body; turn the machine round and click it.
+- Mechanical sounds are synthesised at start-up (toggle with Ctrl+M). The **Assist panel** (F2) adds readings, typed entry, buttons and the journal.
+
+## Assist panel and keys
 
 - **Sliders**: drag a knob, click a digit, scroll over a slot, or type a value (e.g. `8549.2`) and press Enter.
 - **Crank**: click the crank, press Space, or use *Turn crank*.
