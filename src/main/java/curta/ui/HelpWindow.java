@@ -51,14 +51,18 @@ public final class HelpWindow {
         bullet(content, "Carriage \u2014 grab the ring of number wheels and twist it: it lifts, clicks through the "
                 + "positions and drops into its niche when you let go. The white arrow on the body marks the "
                 + "result place that receives the units of the setting (position 1 to 8).");
-        bullet(content, "Clearing lever \u2014 the steel tab on the ring. Drag it round: every wheel it passes is "
-                + "wiped to zero. Across the dark wheels clears the result, across the light wheels the counter, "
+        bullet(content, "Clearing lever \u2014 the steel tab on the ring. Pulling it lifts the carriage off its niche; "
+                + "drag it round and every wheel it passes is wiped to zero. Across the dark wheels clears the result, across the light wheels the counter, "
                 + "once round clears both. It always comes to rest in one of the two gaps.");
         bullet(content, "Counter reversing lever \u2014 at the back of the body; turn the machine round to reach it "
                 + "and click it. Up (arrows alike): additive turns count up. Down (arrows opposed): subtractive turns "
                 + "count up, as needed for division.");
-        bullet(content, "Decimal markers \u2014 click a wheel to put a marker after it, or a check window for the "
-                + "setting. Markers only affect the reading, never the arithmetic.");
+        bullet(content, "Decimal markers \u2014 the small white buttons in the groove beside the wheels. Slide one "
+                + "into the gap you want; it clicks into place. For the setting, click a check window. Markers only "
+                + "affect the reading, never the arithmetic.");
+        bullet(content, "Feel of the crank \u2014 the drums engage first, then the tens-carries run up wheel by wheel; "
+                + "the crank gets heavier while they do, and springs back a little as it hits its stop.");
+        bullet(content, "Background \u2014 View \u2192 Background: studio grey, walnut desk or green desk mat.");
         bullet(content, "Assist panel (F2) \u2014 optional: readings, typed entry, buttons and a journal of every "
                 + "turn. Space turns the crank once, the arrow keys move the carriage and pull the crank.");
         heading(content, "Keyboard");

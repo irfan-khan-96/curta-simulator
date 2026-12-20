@@ -19,6 +19,7 @@ import javafx.scene.control.ListView;
 import javafx.scene.control.Menu;
 import javafx.scene.control.MenuBar;
 import javafx.scene.control.MenuItem;
+import javafx.scene.control.RadioMenuItem;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.SeparatorMenuItem;
 import javafx.scene.control.TextField;
@@ -91,6 +92,8 @@ public final class MainWindow {
     private final ListView<JournalEntry> journalView = new ListView<>(journalItems);
 
     private boolean syncing;
+    private GridPane desk;
+    private final ToggleGroup surfaceGroup = new ToggleGroup();
 
     public MainWindow(Stage stage) {
         this.stage = stage;
@@ -145,13 +148,13 @@ public final class MainWindow {
             }
 
             @Override
-            public void toggleResultMarker(int place) {
-                controller.toggleResultMarker(place);
+            public void setResultDecimals(int decimals) {
+                controller.setResultDecimals(decimals);
             }
 
             @Override
-            public void toggleCounterMarker(int place) {
-                controller.toggleCounterMarker(place);
+            public void setCounterDecimals(int decimals) {
+                controller.setCounterDecimals(decimals);
             }
 
             @Override
@@ -190,8 +193,9 @@ public final class MainWindow {
         carriageView.setFrameListener(cylinderView::refresh);
 
         // ---- the machine on the desk
-        GridPane desk = new GridPane();
+        desk = new GridPane();
         desk.getStyleClass().add("desk");
+        applySurface(DeskBackground.Surface.STUDIO);
         desk.setHgap(10);
         desk.setPadding(new Insets(10, 18, 6, 18));
         ColumnConstraints topCol = new ColumnConstraints();
@@ -293,6 +297,12 @@ public final class MainWindow {
         bar.setAlignment(Pos.CENTER_LEFT);
         bar.getStyleClass().add("toolbar");
         return bar;
+    }
+
+    private void applySurface(DeskBackground.Surface surface) {
+        desk.setBackground(DeskBackground.of(surface));
+        desk.getStyleClass().removeAll("desk-light", "desk-dark");
+        desk.getStyleClass().add(surface.isLight() ? "desk-light" : "desk-dark");
     }
 
     private void setAssist(boolean on) {
@@ -519,7 +529,15 @@ public final class MainWindow {
 
         assistMenuItem.setAccelerator(KeyCombination.keyCombination("F2"));
         soundMenuItem.setAccelerator(KeyCombination.keyCombination("Shortcut+M"));
-        Menu view = new Menu("View", null, assistMenuItem, soundMenuItem);
+        Menu background = new Menu("Background");
+        for (DeskBackground.Surface s : DeskBackground.Surface.values()) {
+            RadioMenuItem item = new RadioMenuItem(s.label());
+            item.setToggleGroup(surfaceGroup);
+            item.setSelected(s == DeskBackground.Surface.STUDIO);
+            item.setOnAction(e -> applySurface(s));
+            background.getItems().add(item);
+        }
+        Menu view = new Menu("View", null, assistMenuItem, soundMenuItem, new SeparatorMenuItem(), background);
 
         MenuItem turn = new MenuItem("Turn crank   (Space)");
         turn.setOnAction(e -> controller.turn());

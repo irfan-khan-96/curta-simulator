@@ -183,9 +183,10 @@
 .guide-text { -fx-text-fill: #d2cec5; -fx-font-size: 13px; -fx-line-spacing: 2; }
 
 /* ---------- hands-on layout ---------- */
-.desk {
-    -fx-background-color: radial-gradient(center 40% 45%, radius 75%, #2b2a28 0%, #1a1918 55%, #0e0e0d 100%);
-}
+.desk-light .view-caption { -fx-text-fill: #2a2723; }
+.desk-light .view-caption-detail { -fx-text-fill: #45413b; }
+.desk-dark .view-caption { -fx-text-fill: #d8d1c4; }
+.desk-dark .view-caption-detail { -fx-text-fill: #a59d90; }
 .view-caption { -fx-text-fill: #a39d90; -fx-font-size: 11px; -fx-font-weight: bold; }
 .view-caption-detail { -fx-text-fill: #6c685f; -fx-font-size: 11px; }
 

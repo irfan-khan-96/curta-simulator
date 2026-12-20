@@ -298,6 +298,19 @@ public final class CylinderView extends Region {
             }
         }
         g.stroke();
+        rimEdge(g, R, CAR_BOTTOM, BODY_BOTTOM, 0.30);
+    }
+
+    /** Key light from the upper left catching the left silhouette edge of a cylinder. */
+    private static void rimEdge(GraphicsContext g, double radius, double yTop, double yBottom, double strength) {
+        for (int i = 0; i < 3; i++) {
+            double x = -radius + 2.5 + i * 2.5;
+            g.setStroke(new LinearGradient(0, yTop, 0, yBottom, false, CycleMethod.NO_CYCLE,
+                    new Stop(0, Color.rgb(255, 250, 240, strength / (1 + i * 1.8))),
+                    new Stop(1, Color.rgb(255, 250, 240, 0.02))));
+            g.setLineWidth(2 + i * 2);
+            g.strokeLine(x, yTop + 6, x, yBottom - 6);
+        }
     }
 
     private record SliderDraw(int slider, double s, double c) {
@@ -503,6 +516,8 @@ public final class CylinderView extends Region {
             }
         }
         g.stroke();
+
+        rimEdge(g, RC, CAR_TOP + TILT * RC * 0.2, CAR_BOTTOM, 0.34);
 
         // top face
         g.setFill(new RadialGradient(0, 0, -RC * 0.3, CAR_TOP - ryc * 0.5, RC * 1.2, false, CycleMethod.NO_CYCLE,

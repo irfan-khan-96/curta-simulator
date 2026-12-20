@@ -284,6 +284,14 @@ public final class MachineController {
         machine.setResultDecimals(machine.getResultDecimals() == d ? 0 : d);
     }
 
+    public void setResultDecimals(int decimals) {
+        machine.setResultDecimals(decimals);
+    }
+
+    public void setCounterDecimals(int decimals) {
+        machine.setCounterDecimals(decimals);
+    }
+
     public void toggleCounterMarker(int place) {
         int d = place - 1;
         machine.setCounterDecimals(machine.getCounterDecimals() == d ? 0 : d);

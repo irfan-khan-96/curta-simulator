@@ -195,6 +195,43 @@ class CurtaMachineTest {
     }
 
     @Test
+    void wheelMotionSeparatesDirectStepsFromRipplingCarries() {
+        // 999 + 1: only the units wheel steps directly; the carry then ripples into places 2 and 3
+        WheelMotion add = WheelMotion.of(999, 1000, 15, CurtaMachine.RESULT_MODULUS, 1);
+        assertEquals(1, add.directSteps(1));
+        assertFalse(add.hasCarry(1));
+        assertTrue(add.hasCarry(2));
+        assertTrue(add.hasCarry(3));
+        assertTrue(add.hasCarry(4));
+        assertFalse(add.hasCarry(5));
+        assertEquals(3, add.carries());
+        // at rest before and after the turn the wheels show the register digits
+        for (int p = 1; p <= 4; p++) {
+            assertEquals((999 / (long) Math.pow(10, p - 1)) % 10, Math.floorMod(Math.round(add.value(p, 0)), 10L));
+            assertEquals((1000 / (long) Math.pow(10, p - 1)) % 10, Math.floorMod(Math.round(add.value(p, 1)), 10L));
+        }
+        // carries arrive one after another, lowest place first
+        assertTrue(WheelMotion.carryStart(2) < WheelMotion.carryStart(3));
+
+        // subtraction borrows the same way: 1000 - 1 = 999
+        WheelMotion sub = WheelMotion.of(1000, 999, 15, CurtaMachine.RESULT_MODULUS, -1);
+        assertEquals(3, sub.carries());
+        assertEquals(9, Math.floorMod(Math.round(sub.value(3, 1)), 10L));
+
+        // a real turn of the machine: 4 799 + 5 201 = 10 000
+        CurtaMachine m = new CurtaMachine();
+        m.setSettingValue(4799);
+        m.turn();
+        m.setSettingValue(5201);
+        Change c = m.turn();
+        WheelMotion t = WheelMotion.of(c.resultBefore(), c.resultAfter(), 15, CurtaMachine.RESULT_MODULUS, 1);
+        for (int p = 1; p <= 15; p++) {
+            long q = (long) Math.pow(10, p - 1);
+            assertEquals(c.resultAfter() / q % 10, Math.floorMod(Math.round(t.value(p, 1)), 10L));
+        }
+    }
+
+    @Test
     void journalMergesIdenticalTurns() {
         CurtaMachine m = new CurtaMachine();
         m.setSettingValue(42);
