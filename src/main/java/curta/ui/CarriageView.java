@@ -681,6 +681,7 @@ public final class CarriageView extends Region {
                 g.drawImage(grain, x, y);
             }
         }
+        g.setGlobalAlpha(1);
         g.restore();
     }
 
@@ -773,6 +774,17 @@ public final class CarriageView extends Region {
         Change undo = registerAnim;
         double undoT = undo == null ? 1 : Math.min(1, (now - registerAnimStart) / (double) UNDO_NANOS);
 
+        // JavaFX canvas quirk: the first clipped, gradient-filled shape after the textured carriage is
+        // rendered washed out. A throw-away clipped draw absorbs it so every wheel looks the same.
+        g.save();
+        g.beginPath();
+        g.rect(0, 0, 1, 1);
+        g.closePath();
+        g.clip();
+        g.setFill(Color.TRANSPARENT);
+        g.fillRect(0, 0, 1, 1);
+        g.restore();
+
         for (int p = 1; p <= CurtaMachine.RESULT_DIGITS; p++) {
             double v;
             if (turn != null) {
@@ -846,6 +858,7 @@ public final class CarriageView extends Region {
     private void drawWheel(GraphicsContext g, double cx, double cy, double value, boolean dark) {
         double x = cx - WINDOW_W / 2;
         double y = cy - WINDOW_H / 2;
+        g.setGlobalAlpha(1);
 
         // bezel
         g.setFill(new LinearGradient(0, y - 6, 0, y + WINDOW_H + 6, false, CycleMethod.NO_CYCLE,
