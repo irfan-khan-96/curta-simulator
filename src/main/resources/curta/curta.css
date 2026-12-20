@@ -1,0 +1,183 @@
+/* Curta Type II Simulator — dark machined theme */
+
+.root {
+    -fx-font-family: "Segoe UI", "Helvetica Neue", sans-serif;
+    -fx-font-size: 13px;
+    -fx-base: #2c2f34;
+    -fx-background: #17181b;
+    -fx-control-inner-background: #1d1f23;
+    -fx-accent: #e0a23a;
+    -fx-focus-color: #e0a23a;
+    -fx-faint-focus-color: transparent;
+    -fx-text-base-color: #e6e2d9;
+    -fx-text-background-color: #e6e2d9;
+    -fx-mark-color: #e6e2d9;
+    -fx-background-color: #17181b;
+}
+
+/* ---------- menu ---------- */
+.menu-bar {
+    -fx-background-color: #1f2125;
+    -fx-border-color: transparent transparent #2b2e33 transparent;
+    -fx-padding: 2 6;
+}
+.menu-bar .label { -fx-text-fill: #d9d5cc; }
+.context-menu { -fx-background-color: #24272b; -fx-border-color: #34383e; }
+.menu-item:focused { -fx-background-color: #34383e; }
+.menu-item .label { -fx-text-fill: #e6e2d9; }
+.menu-item:disabled .label { -fx-text-fill: #6c7077; }
+
+/* ---------- cards ---------- */
+.card {
+    -fx-background-color: #212327;
+    -fx-background-radius: 12;
+    -fx-border-color: #2e3136;
+    -fx-border-radius: 12;
+    -fx-padding: 12 16 16 16;
+}
+.card-title {
+    -fx-font-size: 11px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #8b9199;
+}
+.carriage-holder { -fx-background-color: transparent; }
+
+/* ---------- readouts ---------- */
+.readout-name { -fx-text-fill: #8b9199; -fx-font-size: 13px; }
+.readout-flow .digits,
+.readout-flow .digits-dim {
+    -fx-font-family: "Cascadia Mono", "Consolas", monospace;
+    -fx-font-size: 21px;
+}
+.readout-flow .digits { -fx-fill: #f3efe4; }
+.readout-flow .digits-dim { -fx-fill: #4f535a; }
+.readout-negative {
+    -fx-font-family: "Cascadia Mono", "Consolas", monospace;
+    -fx-font-size: 14px;
+    -fx-text-fill: #e07a6e;
+}
+.state-line { -fx-text-fill: #9aa0a8; -fx-font-size: 12px; }
+.state-line.subtracting { -fx-text-fill: #e07a6e; }
+
+/* ---------- controls ---------- */
+.row-label { -fx-text-fill: #9aa0a8; }
+.power-label { -fx-text-fill: #e0a23a; -fx-font-size: 12px; }
+
+.button, .toggle-button {
+    -fx-background-color: #30343a;
+    -fx-background-radius: 7;
+    -fx-text-fill: #e6e2d9;
+    -fx-padding: 6 13;
+    -fx-cursor: hand;
+}
+.button:hover, .toggle-button:hover { -fx-background-color: #3a3f46; }
+.button:pressed { -fx-background-color: #262a2f; }
+.button:disabled { -fx-opacity: 0.45; }
+
+.segmented .segment {
+    -fx-background-radius: 0;
+    -fx-background-color: #2a2d32;
+    -fx-border-color: #3a3e45;
+    -fx-border-width: 1 0 1 1;
+    -fx-padding: 6 12;
+}
+.segmented .segment.first { -fx-background-radius: 7 0 0 7; -fx-border-radius: 7 0 0 7; }
+.segmented .segment.last { -fx-background-radius: 0 7 7 0; -fx-border-radius: 0 7 7 0; -fx-border-width: 1; }
+.segmented .segment:hover { -fx-background-color: #343840; }
+.segmented .segment:selected {
+    -fx-background-color: #e0a23a;
+    -fx-text-fill: #17181b;
+    -fx-font-weight: bold;
+}
+.segmented .segment.subtract-segment:selected {
+    -fx-background-color: #c8372d;
+    -fx-text-fill: #fbf8f0;
+}
+
+.turn-button {
+    -fx-background-color: #e0a23a;
+    -fx-text-fill: #17181b;
+    -fx-font-size: 15px;
+    -fx-font-weight: bold;
+    -fx-padding: 10 16;
+}
+.turn-button:hover { -fx-background-color: #eab154; }
+.turn-button:pressed { -fx-background-color: #c98d2c; }
+.undo-button { -fx-padding: 10 18; }
+
+.text-field {
+    -fx-background-color: #17181b;
+    -fx-background-radius: 7;
+    -fx-border-color: #3a3e45;
+    -fx-border-radius: 7;
+    -fx-text-fill: #f3efe4;
+    -fx-prompt-text-fill: #6b7078;
+    -fx-padding: 6 10;
+}
+.text-field:focused { -fx-border-color: #e0a23a; }
+.text-field.invalid { -fx-border-color: #e05a4e; }
+
+.link-button {
+    -fx-background-color: transparent;
+    -fx-text-fill: #8b9199;
+    -fx-padding: 0 2;
+    -fx-font-size: 12px;
+}
+.link-button:hover { -fx-background-color: transparent; -fx-text-fill: #e0a23a; }
+
+/* ---------- journal ---------- */
+.list-view {
+    -fx-background-color: #1b1d20;
+    -fx-background-radius: 8;
+    -fx-border-color: #2b2e33;
+    -fx-border-radius: 8;
+    -fx-padding: 2;
+}
+.list-cell {
+    -fx-background-color: transparent;
+    -fx-padding: 6 10;
+    -fx-border-color: transparent transparent #25282c transparent;
+}
+.list-cell:filled:hover { -fx-background-color: #23262a; }
+.list-cell:filled:selected { -fx-background-color: #2a2d32; }
+.journal-number { -fx-text-fill: #5c6168; -fx-font-family: "Cascadia Mono", "Consolas", monospace; -fx-font-size: 12px; }
+.journal-title { -fx-text-fill: #f3efe4; -fx-font-family: "Cascadia Mono", "Consolas", monospace; -fx-font-size: 13px; }
+.journal-title.journal-subtract { -fx-text-fill: #e88579; }
+.journal-title.journal-clear { -fx-text-fill: #9aa0a8; -fx-font-family: "Segoe UI"; -fx-font-style: italic; }
+.journal-meta { -fx-text-fill: #e0a23a; -fx-font-size: 12px; }
+.journal-registers { -fx-text-fill: #7d838b; -fx-font-family: "Cascadia Mono", "Consolas", monospace; -fx-font-size: 12px; }
+.placeholder { -fx-text-fill: #5c6168; }
+
+.scroll-bar { -fx-background-color: transparent; }
+.scroll-bar .thumb { -fx-background-color: #3a3e45; -fx-background-radius: 4; }
+.scroll-bar .increment-button, .scroll-bar .decrement-button { -fx-padding: 0; -fx-background-color: transparent; }
+.scroll-bar .increment-arrow, .scroll-bar .decrement-arrow { -fx-padding: 0; -fx-shape: ""; }
+
+/* ---------- status bar ---------- */
+.status-bar {
+    -fx-background-color: #1f2125;
+    -fx-border-color: #2b2e33 transparent transparent transparent;
+    -fx-padding: 6 14;
+}
+.status-text { -fx-text-fill: #d9d5cc; }
+.status-text.hint { -fx-text-fill: #e0a23a; }
+.status-keys { -fx-text-fill: #6c7077; -fx-font-size: 12px; }
+
+/* ---------- tooltips & dialogs ---------- */
+.tooltip {
+    -fx-background-color: #2c2f34;
+    -fx-text-fill: #e6e2d9;
+    -fx-font-size: 12px;
+    -fx-background-radius: 6;
+}
+.dialog-pane { -fx-background-color: #212327; }
+.dialog-pane .header-panel { -fx-background-color: #1b1d20; }
+.dialog-pane .header-panel .label { -fx-text-fill: #f3efe4; -fx-font-size: 16px; -fx-font-weight: bold; }
+.dialog-pane .content.label { -fx-text-fill: #d9d5cc; }
+
+/* ---------- guide ---------- */
+.guide-scroll, .guide-scroll > .viewport { -fx-background-color: #1b1d20; }
+.guide { -fx-background-color: #1b1d20; }
+.guide-title { -fx-font-size: 22px; -fx-font-weight: bold; -fx-text-fill: #f3efe4; -fx-padding: 0 0 6 0; }
+.guide-heading { -fx-font-size: 15px; -fx-font-weight: bold; -fx-text-fill: #e0a23a; -fx-padding: 14 0 2 0; }
+.guide-text { -fx-text-fill: #d2cec5; -fx-font-size: 13px; -fx-line-spacing: 2; }

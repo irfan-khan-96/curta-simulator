@@ -1,0 +1,103 @@
+plugins {
+    id 'application'
+    id 'org.openjfx.javafxplugin' version '0.1.0'
+}
+
+group = 'curta'
+version = '1.0.0'
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs += ['-Xlint:all', '-Werror']
+}
+
+javafx {
+    version = '17.0.6'
+    modules = ['javafx.controls']
+}
+
+dependencies {
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+application {
+    mainClass = 'curta.CurtaApp'
+    applicationName = 'curta-simulator'
+}
+
+test {
+    useJUnitPlatform()
+    testLogging {
+        events 'passed', 'failed'
+    }
+}
+
+// ---------------------------------------------------------------- Windows packaging (jpackage)
+// gradlew packageExe  -> build/jpackage/CurtaSimulator/CurtaSimulator.exe (portable app with bundled Java runtime)
+// gradlew packageZip  -> build/distributions/CurtaSimulator-<version>-windows.zip
+
+def appName = 'CurtaSimulator'
+def jpackageInput = layout.buildDirectory.dir('jpackage-input')
+def jpackageDest = layout.buildDirectory.dir('jpackage')
+
+tasks.register('prepareJpackage', Sync) {
+    group = 'distribution'
+    description = 'Collects the application jar and JavaFX jars for jpackage.'
+    into jpackageInput
+    from(tasks.named('jar'))
+    from(configurations.runtimeClasspath) {
+        include 'javafx-*.jar'
+        into 'javafx'
+    }
+}
+
+tasks.register('packageExe', Exec) {
+    group = 'distribution'
+    description = 'Builds a self-contained Windows application image with CurtaSimulator.exe.'
+    dependsOn 'prepareJpackage'
+    inputs.dir jpackageInput
+    inputs.file 'packaging/curta.ico'
+    outputs.dir jpackageDest
+
+    def jpackage = new File(System.getProperty('java.home'), 'bin/jpackage' + (org.gradle.internal.os.OperatingSystem.current().windows ? '.exe' : ''))
+    doFirst {
+        if (!jpackage.exists()) {
+            throw new GradleException("jpackage not found at ${jpackage}; run Gradle with a full JDK 17.")
+        }
+        delete jpackageDest
+    }
+    commandLine jpackage.absolutePath,
+            '--type', 'app-image',
+            '--name', appName,
+            '--app-version', project.version,
+            '--vendor', 'Curta Simulator',
+            '--description', 'Curta Type II mechanical calculator simulator',
+            '--icon', file('packaging/curta.ico').absolutePath,
+            '--input', jpackageInput.get().asFile.absolutePath,
+            '--main-jar', tasks.named('jar').get().archiveFileName.get(),
+            '--main-class', application.mainClass.get(),
+            '--java-options', '--module-path=$APPDIR/javafx',
+            '--java-options', '--add-modules=javafx.controls',
+            '--dest', jpackageDest.get().asFile.absolutePath
+}
+
+tasks.register('packageZip', Zip) {
+    group = 'distribution'
+    description = 'Zips the Windows application image for distribution.'
+    dependsOn 'packageExe'
+    archiveFileName = "${appName}-${project.version}-windows.zip"
+    destinationDirectory = layout.buildDirectory.dir('distributions')
+    from(jpackageDest) {
+        include "${appName}/**"
+    }
+}
